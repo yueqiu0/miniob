@@ -45,6 +45,9 @@ RC ResolveStage::handle_request(SQLStageEvent *sql_event)
   ParsedSqlNode *sql_node = sql_event->sql_node().get();
   Stmt          *stmt     = nullptr;
 
+  // Keep Table pointers valid through execution and result delivery.
+  sql_event->lock_table_catalog(*db, sql_node->flag == SCF_CREATE_TABLE || sql_node->flag == SCF_DROP_TABLE);
+
   rc = Stmt::create_stmt(db, *sql_node, stmt);
   if (rc != RC::SUCCESS && rc != RC::UNIMPLEMENTED) {
     LOG_WARN("failed to create stmt. rc=%d:%s", rc, strrc(rc));

@@ -17,6 +17,10 @@ See the Mulan PSL v2 for more details. */
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include <cerrno>
+#include <fstream>
+#include <unistd.h>
+
 #include "common/lang/string.h"
 #include "common/log/log.h"
 #include "common/os/path.h"
@@ -25,6 +29,7 @@ See the Mulan PSL v2 for more details. */
 #include "storage/table/table.h"
 #include "storage/table/table_meta.h"
 #include "storage/trx/trx.h"
+#include "storage/trx/vacuous_trx.h"
 #include "storage/clog/disk_log_handler.h"
 #include "storage/clog/integrated_log_replayer.h"
 
@@ -147,7 +152,14 @@ RC Db::init(const char *name, const char *dbpath, const char *trx_kit_name, cons
     return rc;
   }
 
-  return rc;
+  vector<string> dropped_meta_files;
+  if (list_file(path_.c_str(), ".*\\.table\\.drop$", dropped_meta_files) < 0) {
+    LOG_WARN("Failed to list pending table drops. db=%s", name_.c_str());
+  }
+  for (const string &filename : dropped_meta_files) {
+    cleanup_dropped_table((filesystem::path(path_) / filename).string());
+  }
+  return RC::SUCCESS;
 }
 
 RC Db::create_table(const char *table_name, span<const AttrInfoSqlNode> attributes, const vector<string>& primary_keys, const StorageFormat storage_format)
@@ -160,9 +172,14 @@ RC Db::create_table(const char *table_name, span<const AttrInfoSqlNode> attribut
   }
 
   // 文件路径可以移到Table模块
-  string  table_file_path = table_meta_file(path_.c_str(), table_name);
-  Table  *table           = new Table();
-  int32_t table_id        = next_table_id_++;
+  const string table_file_path = table_meta_file(path_.c_str(), table_name);
+  rc = cleanup_dropped_table(table_file_path + ".drop");
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
+  Table  *table    = new Table();
+  int32_t table_id = next_table_id_++;
   rc = table->create(this, table_id, table_file_path.c_str(), table_name, path_.c_str(), attributes, primary_keys, storage_format,
                      get_storage_engine());
   if (rc != RC::SUCCESS) {
@@ -176,10 +193,85 @@ RC Db::create_table(const char *table_name, span<const AttrInfoSqlNode> attribut
   return RC::SUCCESS;
 }
 
-RC Db::drop_table(const char * /*table_name*/)
+RC Db::drop_table(const char *table_name)
 {
-  // TODO: Remove the table and release its storage resources.
-  return RC::UNIMPLEMENTED;
+  if (table_name == nullptr || common::is_blank(table_name)) {
+    return RC::INVALID_ARGUMENT;
+  }
+
+  auto iter = opened_tables_.find(table_name);
+  if (iter == opened_tables_.end()) {
+    return RC::SCHEMA_TABLE_NOT_EXIST;
+  }
+
+  Table *table = iter->second;
+  // Disk replay can reference deleted files. MVCC transactions can retain Table pointers across requests.
+  if (table->table_meta().storage_engine() != StorageEngine::HEAP ||
+      dynamic_cast<DiskLogHandler *>(log_handler_.get()) != nullptr ||
+      dynamic_cast<VacuousTrxKit *>(trx_kit_.get()) == nullptr) {
+    return RC::UNSUPPORTED;
+  }
+
+  // Flush double-write entries while their files are still registered in the buffer pool.
+  RC rc = table->sync();
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+  rc = static_cast<DiskDoubleWriteBuffer *>(buffer_pool_manager_->get_dblwr_buffer())->flush_page();
+  if (OB_FAIL(rc)) {
+    return rc;
+  }
+
+  const string meta_file         = table_meta_file(path_.c_str(), table_name);
+  const string dropped_meta_file = meta_file + ".drop";
+  error_code   ec;
+  filesystem::rename(meta_file, dropped_meta_file, ec);
+  if (ec) {
+    LOG_WARN("Failed to mark table for removal. file=%s, error=%s", meta_file.c_str(), ec.message().c_str());
+    return RC::IOERR_WRITE;
+  }
+
+  opened_tables_.erase(iter);
+  delete table;
+  return cleanup_dropped_table(dropped_meta_file);
+}
+
+RC Db::cleanup_dropped_table(const string &meta_file)
+{
+  error_code ec;
+  const bool exists = filesystem::exists(meta_file, ec);
+  if (ec) {
+    LOG_WARN("Failed to check pending table drop. file=%s, error=%s", meta_file.c_str(), ec.message().c_str());
+    return RC::IOERR_ACCESS;
+  }
+  if (!exists) {
+    return RC::SUCCESS;
+  }
+
+  TableMeta meta;
+  {
+    std::ifstream input(meta_file, std::ios::binary);
+    if (!input || meta.deserialize(input) < 0 || table_meta_file(path_.c_str(), meta.name()) + ".drop" != meta_file) {
+      LOG_WARN("Failed to read pending table drop. file=%s", meta_file.c_str());
+      return RC::IOERR_READ;
+    }
+  }
+
+  vector<string> files;
+  for (int i = 0; i < meta.index_num(); ++i) {
+    files.push_back(table_index_file(path_.c_str(), meta.name(), meta.index(i)->name()));
+  }
+  files.push_back(table_data_file(path_.c_str(), meta.name()));
+  files.push_back(table_lob_file(path_.c_str(), meta.name()));
+  files.push_back(meta_file);
+
+  for (const string &file : files) {
+    if (unlink(file.c_str()) != 0 && errno != ENOENT) {
+      LOG_WARN("Failed to remove table file. file=%s, error=%s", file.c_str(), strerror(errno));
+      return RC::IOERR_WRITE;
+    }
+  }
+  return RC::SUCCESS;
 }
 
 Table *Db::find_table(const char *table_name) const
@@ -265,7 +357,10 @@ RC Db::sync()
 
   auto dblwr_buffer = static_cast<DiskDoubleWriteBuffer *>(buffer_pool_manager_->get_dblwr_buffer());
   rc                = dblwr_buffer->flush_page();
-  LOG_INFO("double write buffer flush pages ret=%s", strrc(rc));
+  if (OB_FAIL(rc)) {
+    LOG_ERROR("Failed to flush double write buffer. db=%s, rc=%s", name_.c_str(), strrc(rc));
+    return rc;
+  }
 
   /*
   在sync期间，不允许有未完成的事务，也不允许开启新的事物。

@@ -43,6 +43,11 @@ RC CommandExecutor::execute(SQLStageEvent *sql_event)
       rc = executor.execute(sql_event);
     } break;
 
+    case StmtType::DROP_TABLE: {
+      // TODO: Dispatch to DropTableExecutor once it is implemented.
+      rc = RC::UNIMPLEMENTED;
+    } break;
+
     case StmtType::DESC_TABLE: {
       DescTableExecutor executor;
       rc = executor.execute(sql_event);

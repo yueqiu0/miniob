@@ -176,6 +176,12 @@ RC Db::create_table(const char *table_name, span<const AttrInfoSqlNode> attribut
   return RC::SUCCESS;
 }
 
+RC Db::drop_table(const char * /*table_name*/)
+{
+  // TODO: Remove the table and release its storage resources.
+  return RC::UNIMPLEMENTED;
+}
+
 Table *Db::find_table(const char *table_name) const
 {
   unordered_map<string, Table *>::const_iterator iter = opened_tables_.find(table_name);

@@ -41,6 +41,12 @@ public:
 
   RC add_index(const IndexMeta &index);
 
+  /**
+   * @brief 删除一个索引的元数据
+   * @param name 索引名
+   */
+  RC remove_index(const char *name);
+
 public:
   int32_t             table_id() const { return table_id_; }
   const char         *name() const;

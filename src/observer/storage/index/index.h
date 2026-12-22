@@ -40,11 +40,13 @@ public:
   Index()          = default;
   virtual ~Index() = default;
 
-  virtual RC create(Table *table, const char *file_name, const IndexMeta &index_meta, const FieldMeta &field_meta)
+  virtual RC create(Table *table, const char *file_name, const IndexMeta &index_meta,
+      const std::vector<FieldMeta> &field_metas)
   {
     return RC::UNSUPPORTED;
   }
-  virtual RC open(Table *table, const char *file_name, const IndexMeta &index_meta, const FieldMeta &field_meta)
+  virtual RC open(Table *table, const char *file_name, const IndexMeta &index_meta,
+      const std::vector<FieldMeta> &field_metas)
   {
     return RC::UNSUPPORTED;
   }
@@ -52,6 +54,38 @@ public:
   virtual bool is_vector_index() { return false; }
 
   const IndexMeta &index_meta() const { return index_meta_; }
+
+  /// 索引键(user key)的长度，即所有字段长度之和
+  int key_length() const
+  {
+    int key_length = 0;
+    for (const FieldMeta &field_meta : field_metas_) {
+      key_length += field_meta.len();
+    }
+    return key_length;
+  }
+
+  /**
+   * @brief 从记录中提取索引键
+   * @details 单字段索引直接返回记录中对应字段的指针；
+   * 联合索引将各个字段的值按顺序拷贝到key_buffer中，返回key_buffer。
+   * @param record 记录数据
+   * @param key_buffer 联合索引的键值缓冲区，长度不小于key_length()
+   * @return 指向索引键的指针
+   */
+  const char *make_key(const char *record, char *key_buffer) const
+  {
+    if (field_metas_.size() == 1) {
+      return record + field_metas_.front().offset();
+    }
+
+    int offset = 0;
+    for (const FieldMeta &field_meta : field_metas_) {
+      memcpy(key_buffer + offset, record + field_meta.offset(), field_meta.len());
+      offset += field_meta.len();
+    }
+    return key_buffer;
+  }
 
   /**
    * @brief 插入一条数据
@@ -89,11 +123,11 @@ public:
   virtual RC sync() = 0;
 
 protected:
-  RC init(const IndexMeta &index_meta, const FieldMeta &field_meta);
+  RC init(const IndexMeta &index_meta, const std::vector<FieldMeta> &field_metas);
 
 protected:
-  IndexMeta index_meta_;  ///< 索引的元数据
-  FieldMeta field_meta_;  ///< 当前实现仅考虑一个字段的索引
+  IndexMeta              index_meta_;   ///< 索引的元数据
+  std::vector<FieldMeta> field_metas_;  ///< 索引包含的字段，联合索引包含多个字段
 };
 
 /**

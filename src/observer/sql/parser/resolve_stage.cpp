@@ -46,7 +46,9 @@ RC ResolveStage::handle_request(SQLStageEvent *sql_event)
   Stmt          *stmt     = nullptr;
 
   // Keep Table pointers valid through execution and result delivery.
-  sql_event->lock_table_catalog(*db, sql_node->flag == SCF_CREATE_TABLE || sql_node->flag == SCF_DROP_TABLE);
+  const bool changes_catalog = sql_node->flag == SCF_CREATE_TABLE || sql_node->flag == SCF_DROP_TABLE ||
+                               sql_node->flag == SCF_CREATE_INDEX || sql_node->flag == SCF_DROP_INDEX;
+  sql_event->lock_table_catalog(*db, changes_catalog);
 
   rc = Stmt::create_stmt(db, *sql_node, stmt);
   if (rc != RC::SUCCESS && rc != RC::UNIMPLEMENTED) {

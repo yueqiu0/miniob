@@ -828,9 +828,71 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
 }
 
 RC BplusTreeHandler::create(LogHandler &log_handler,
+                            DiskBufferPool &buffer_pool,
+                            AttrType attr_type,
+                            int attr_length,
+                            int internal_max_size /* = -1 */,
+                            int leaf_max_size /* = -1 */)
+{
+  return create_impl(log_handler, buffer_pool, attr_type, attr_length, nullptr, internal_max_size, leaf_max_size);
+}
+
+RC BplusTreeHandler::create(LogHandler &log_handler,
+                            BufferPoolManager &bpm,
+                            const char *file_name,
+                            const vector<FieldMeta> &field_metas,
+                            int internal_max_size /* = -1*/,
+                            int leaf_max_size /* = -1*/)
+{
+  if (field_metas.empty()) {
+    LOG_WARN("Failed to create index due to the field metas are empty. file_name:%s", file_name);
+    return RC::INVALID_ARGUMENT;
+  }
+  if (field_metas.size() > BPLUS_TREE_MAX_INDEX_FIELD_NUM) {
+    LOG_WARN("Failed to create index due to too many fields. file_name:%s, field num=%d, max=%d",
+             file_name, static_cast<int>(field_metas.size()), BPLUS_TREE_MAX_INDEX_FIELD_NUM);
+    return RC::INVALID_ARGUMENT;
+  }
+
+  RC rc = bpm.create_file(file_name);
+  if (OB_FAIL(rc)) {
+    LOG_WARN("Failed to create file. file name=%s, rc=%d:%s", file_name, rc, strrc(rc));
+    return rc;
+  }
+  LOG_INFO("Successfully create index file:%s", file_name);
+
+  DiskBufferPool *bp = nullptr;
+
+  rc = bpm.open_file(log_handler, file_name, bp);
+  if (OB_FAIL(rc)) {
+    LOG_WARN("Failed to open file. file name=%s, rc=%d:%s", file_name, rc, strrc(rc));
+    return rc;
+  }
+  LOG_INFO("Successfully open index file %s.", file_name);
+
+  vector<pair<AttrType, int>> field_layout;
+  int attr_length = 0;
+  for (const FieldMeta &field_meta : field_metas) {
+    field_layout.emplace_back(field_meta.type(), field_meta.len());
+    attr_length += field_meta.len();
+  }
+  AttrType attr_type = field_metas.front().type();
+
+  rc = this->create_impl(log_handler, *bp, attr_type, attr_length, &field_layout, internal_max_size, leaf_max_size);
+  if (OB_FAIL(rc)) {
+    bpm.close_file(file_name);
+    return rc;
+  }
+
+  LOG_INFO("Successfully create index file %s.", file_name);
+  return rc;
+}
+
+RC BplusTreeHandler::create_impl(LogHandler &log_handler,
             DiskBufferPool &buffer_pool,
             AttrType attr_type,
             int attr_length,
+            const vector<pair<AttrType, int>> *field_layout,
             int internal_max_size /* = -1 */,
             int leaf_max_size /* = -1 */)
 {
@@ -870,6 +932,16 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
   file_header->internal_max_size = internal_max_size;
   file_header->leaf_max_size     = leaf_max_size;
   file_header->root_page         = BP_INVALID_PAGE_NUM;
+  file_header->field_num         = 0;
+
+  if (field_layout != nullptr) {
+    // 记录联合索引的字段布局，打开索引时据此初始化键值比较器
+    file_header->field_num = static_cast<int32_t>(field_layout->size());
+    for (size_t i = 0; i < field_layout->size(); i++) {
+      file_header->field_type[i] = (*field_layout)[i].first;
+      file_header->field_len[i]  = (*field_layout)[i].second;
+    }
+  }
 
   // 取消记录日志的原因请参考下面的sync调用的地方。
   // mtr.logger().init_header_page(header_frame, *file_header);
@@ -886,8 +958,7 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
     return RC::NOMEM;
   }
 
-  key_comparator_.init(file_header->attr_type, file_header->attr_length);
-  key_printer_.init(file_header->attr_type, file_header->attr_length);
+  init_key_comparator();
 
   /*
   虽然我们针对B+树记录了WAL，但是我们记录的都是逻辑日志，并没有记录某个页面如何修改的物理日志。
@@ -902,6 +973,17 @@ RC BplusTreeHandler::create(LogHandler &log_handler,
 
   LOG_INFO("Successfully create index");
   return RC::SUCCESS;
+}
+
+void BplusTreeHandler::init_key_comparator()
+{
+  if (file_header_.field_num > 1) {
+    key_comparator_.init(file_header_.field_type, file_header_.field_len, file_header_.field_num);
+  } else {
+    key_comparator_.init(file_header_.attr_type, file_header_.attr_length);
+  }
+  // attr_length是索引键的总长度，打印器使用它来计算RID的位置，与是否联合索引无关
+  key_printer_.init(file_header_.attr_type, file_header_.attr_length);
 }
 
 RC BplusTreeHandler::open(LogHandler &log_handler, BufferPoolManager &bpm, const char *file_name)
@@ -958,8 +1040,7 @@ RC BplusTreeHandler::open(LogHandler &log_handler, DiskBufferPool &buffer_pool)
   // close old page_handle
   buffer_pool.unpin_page(frame);
 
-  key_comparator_.init(file_header_.attr_type, file_header_.attr_length);
-  key_printer_.init(file_header_.attr_type, file_header_.attr_length);
+  init_key_comparator();
   LOG_INFO("Successfully open index");
   return RC::SUCCESS;
 }
@@ -1437,8 +1518,7 @@ RC BplusTreeHandler::recover_init_header_page(BplusTreeMiniTransaction &mtr, Fra
   header_dirty_ = false;
   frame->mark_dirty();
 
-  key_comparator_.init(file_header_.attr_type, file_header_.attr_length);
-  key_printer_.init(file_header_.attr_type, file_header_.attr_length);
+  init_key_comparator();
 
   return RC::SUCCESS;
 }

@@ -180,6 +180,9 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <value_list>          value_list
 %type <condition_list>      where
 %type <condition_list>      condition_list
+%type <expression_list>     expression_where
+%type <expression_list>     expression_condition_list
+%type <expression>          expression_condition
 %type <cstring>             storage_format
 %type <key_list>            primary_key
 %type <key_list>            attr_list
@@ -549,7 +552,7 @@ update_stmt:      /*  update 语句的语法解析树*/
     }
     ;
 select_stmt:        /*  select 语句的语法解析树*/
-    SELECT expression_list FROM rel_list where group_by
+    SELECT expression_list FROM rel_list expression_where group_by
     {
       $$ = new ParsedSqlNode(SCF_SELECT);
       if ($2 != nullptr) {
@@ -579,6 +582,56 @@ calc_stmt:
       $$ = new ParsedSqlNode(SCF_CALC);
       $$->calc.expressions.swap(*$2);
       delete $2;
+    }
+    ;
+
+expression_where:
+    /* empty */
+    {
+      $$ = nullptr;
+    }
+    | WHERE expression_condition_list
+    {
+      $$ = $2;
+    }
+    ;
+
+expression_condition_list:
+    expression_condition
+    {
+      $$ = new vector<unique_ptr<Expression>>;
+      $$->emplace_back($1);
+    }
+    | expression_condition AND expression_condition_list
+    {
+      if ($3 != nullptr) {
+        $$ = $3;
+      } else {
+        $$ = new vector<unique_ptr<Expression>>;
+      }
+      $$->emplace($$->begin(), $1);
+    }
+    ;
+
+expression_condition:
+    expression comp_op expression
+    {
+      $$ = new ComparisonExpr($2, $1, $3);
+      $$->set_name(token_name(sql_string, &@$));
+    }
+    | expression IS NULL_T
+    {
+      Value null_value;
+      null_value.set_null();
+      $$ = new ComparisonExpr(IS_NULL, $1, new ValueExpr(null_value));
+      $$->set_name(token_name(sql_string, &@$));
+    }
+    | expression IS NOT NULL_T
+    {
+      Value null_value;
+      null_value.set_null();
+      $$ = new ComparisonExpr(IS_NOT_NULL, $1, new ValueExpr(null_value));
+      $$->set_name(token_name(sql_string, &@$));
     }
     ;
 
@@ -625,6 +678,12 @@ expression:
       $$ = new ValueExpr(*$1);
       $$->set_name(token_name(sql_string, &@$));
       delete $1;
+    }
+    | NULL_T {
+      Value null_value;
+      null_value.set_null();
+      $$ = new ValueExpr(null_value);
+      $$->set_name(token_name(sql_string, &@$));
     }
     | rel_attr {
       RelAttrSqlNode *node = $1;

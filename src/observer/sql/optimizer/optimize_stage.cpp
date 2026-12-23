@@ -24,6 +24,8 @@ See the Mulan PSL v2 for more details. */
 #include "event/sql_event.h"
 #include "sql/operator/logical_operator.h"
 #include "sql/operator/table_get_logical_operator.h"
+#include "sql/expr/expression.h"
+#include "sql/expr/expression_iterator.h"
 #include "sql/stmt/stmt.h"
 #include "sql/optimizer/cascade/optimizer.h"
 #include "sql/optimizer/optimizer_utils.h"
@@ -42,6 +44,26 @@ static bool reads_null_bitmap(LogicalOperator &oper)
     }
   }
   return false;
+}
+
+static bool expression_contains_null(Expression *expr)
+{
+  if (nullptr == expr) {
+    return false;
+  }
+  if (expr->type() == ExprType::VALUE) {
+    return static_cast<ValueExpr *>(expr)->get_value().is_null();
+  }
+
+  bool contains_null = false;
+  function<RC(unique_ptr<Expression> &)> checker = [&contains_null](unique_ptr<Expression> &child) -> RC {
+    if (expression_contains_null(child.get())) {
+      contains_null = true;
+    }
+    return RC::SUCCESS;
+  };
+  ExpressionIterator::iterate_child_expr(*expr, checker);
+  return contains_null;
 }
 
 RC OptimizeStage::handle_request(SQLStageEvent *sql_event)
@@ -106,8 +128,8 @@ RC OptimizeStage::generate_physical_plan(
   Session *session = event.session_event()->session();
   bool uses_null_predicate = false;
   if (event.sql_node()->flag == SCF_SELECT) {
-    for (const ConditionSqlNode &condition : event.sql_node()->selection.conditions) {
-      uses_null_predicate |= condition.left_value.is_null() || condition.right_value.is_null();
+    for (unique_ptr<Expression> &expr : event.sql_node()->selection.conditions) {
+      uses_null_predicate |= expression_contains_null(expr.get());
     }
   }
   if (session->get_execution_mode() == ExecutionMode::CHUNK_ITERATOR &&

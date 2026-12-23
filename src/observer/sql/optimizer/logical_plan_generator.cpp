@@ -100,11 +100,18 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
   last_oper = &table_oper;
   unique_ptr<LogicalOperator> predicate_oper;
 
-  RC rc = create_plan(select_stmt->filter_stmt(), predicate_oper);
-  if (OB_FAIL(rc)) {
-    LOG_WARN("failed to create predicate logical plan. rc=%s", strrc(rc));
-    return rc;
+  vector<unique_ptr<Expression>> &filter_exprs = select_stmt->filter_expressions();
+  if (!filter_exprs.empty()) {
+    unique_ptr<Expression> predicate_expr;
+    if (filter_exprs.size() == 1) {
+      predicate_expr = std::move(filter_exprs[0]);
+    } else {
+      predicate_expr = make_unique<ConjunctionExpr>(ConjunctionExpr::Type::AND, filter_exprs);
+    }
+    predicate_oper = make_unique<PredicateLogicalOperator>(std::move(predicate_expr));
   }
+
+  RC rc = RC::SUCCESS;
 
   const vector<Table *> &tables = select_stmt->tables();
   for (Table *table : tables) {

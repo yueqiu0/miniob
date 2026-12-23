@@ -368,6 +368,12 @@ RC ArithmeticExpr::calc_value(const Value &left_value, const Value &right_value,
 {
   RC rc = RC::SUCCESS;
 
+  // 运算数中只要有一个是NULL，结果就是NULL
+  if (left_value.is_null() || right_value.is_null()) {
+    value.set_null();
+    return rc;
+  }
+
   const AttrType target_type = value_type();
   value.set_type(target_type);
 

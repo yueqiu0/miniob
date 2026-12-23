@@ -90,6 +90,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         STRING_T
         FLOAT_T
         DATE_T
+        TEXT_T
         VECTOR_T
         HELP
         EXIT
@@ -380,6 +381,14 @@ attr_def:
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = $4;
+    }
+    | ID TEXT_T
+    {
+      // TEXT 复用定长字符串，写入时按字段长度截断。
+      $$ = new AttrInfoSqlNode;
+      $$->type = AttrType::CHARS;
+      $$->name = $1;
+      $$->length = 4096;
     }
     | ID DATE_T
     {

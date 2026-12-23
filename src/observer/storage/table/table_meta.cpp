@@ -27,15 +27,18 @@ static const Json::StaticString FIELD_STORAGE_ENGINE("storage_engine");
 static const Json::StaticString FIELD_FIELDS("fields");
 static const Json::StaticString FIELD_INDEXES("indexes");
 static const Json::StaticString FIELD_PRIMARY_KEYS("primary_keys");
+static const Json::StaticString FIELD_RECORD_LAYOUT_VERSION("record_layout_version");
 
 TableMeta::TableMeta(const TableMeta &other)
     : table_id_(other.table_id_),
       name_(other.name_),
+      trx_fields_(other.trx_fields_),
       fields_(other.fields_),
       indexes_(other.indexes_),
       storage_format_(other.storage_format_),
       storage_engine_(other.storage_engine_),
-      record_size_(other.record_size_)
+      record_size_(other.record_size_),
+      has_null_bitmap_(other.has_null_bitmap_)
 {}
 
 void TableMeta::swap(TableMeta &other) noexcept
@@ -44,6 +47,7 @@ void TableMeta::swap(TableMeta &other) noexcept
   fields_.swap(other.fields_);
   indexes_.swap(other.indexes_);
   std::swap(record_size_, other.record_size_);
+  std::swap(has_null_bitmap_, other.has_null_bitmap_);
 }
 
 RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *trx_fields,
@@ -94,6 +98,7 @@ RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *
   }
 
   primary_keys_ = primary_keys;
+  has_null_bitmap_ = false;
   record_size_ = field_offset;
 
   table_id_ = table_id;
@@ -183,6 +188,11 @@ int TableMeta::index_num() const { return indexes_.size(); }
 
 int TableMeta::record_size() const { return record_size_; }
 
+int TableMeta::null_bitmap_size() const
+{
+  return has_null_bitmap_ ? (field_num() - sys_field_num() + 7) / 8 : 0;
+}
+
 int TableMeta::serialize(ostream &ss) const
 {
   Json::Value table_value;
@@ -190,6 +200,7 @@ int TableMeta::serialize(ostream &ss) const
   table_value[FIELD_TABLE_NAME] = name_;
   table_value[FIELD_STORAGE_FORMAT] = static_cast<int>(storage_format_);
   table_value[FIELD_STORAGE_ENGINE] = static_cast<int>(storage_engine_);
+  table_value[FIELD_RECORD_LAYOUT_VERSION] = has_null_bitmap_ ? 1 : 0;
 
   Json::Value fields_value;
   for (const FieldMeta &field : fields_) {
@@ -274,6 +285,20 @@ int TableMeta::deserialize(istream &is)
   }
 
   int32_t storage_engine = storage_engine_value.asInt();
+  has_null_bitmap_ = false;
+  if (table_value.isMember(FIELD_RECORD_LAYOUT_VERSION)) {
+    const Json::Value &layout_version = table_value[FIELD_RECORD_LAYOUT_VERSION];
+    if (!layout_version.isInt() || (layout_version.asInt() != 0 && layout_version.asInt() != 1)) {
+      LOG_ERROR("Invalid record layout version. json value=%s", layout_version.toStyledString().c_str());
+      return -1;
+    }
+    has_null_bitmap_ = layout_version.asInt() == 1;
+  }
+  if (has_null_bitmap_ && (storage_format != static_cast<int>(StorageFormat::ROW_FORMAT) ||
+                             storage_engine != static_cast<int>(StorageEngine::HEAP))) {
+    LOG_ERROR("Null bitmap requires HEAP row storage.");
+    return -1;
+  }
 
   RC  rc        = RC::SUCCESS;
   int field_num = fields_value.size();
@@ -305,6 +330,7 @@ int TableMeta::deserialize(istream &is)
       trx_fields_.push_back(field_meta); // 字段加上trx标识更好
     }
   }
+  record_size_ += null_bitmap_size();
 
   const Json::Value &indexes_value = table_value[FIELD_INDEXES];
   if (!indexes_value.empty()) {

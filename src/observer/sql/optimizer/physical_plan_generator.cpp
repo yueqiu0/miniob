@@ -20,6 +20,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/calc_physical_operator.h"
 #include "sql/operator/delete_logical_operator.h"
 #include "sql/operator/delete_physical_operator.h"
+#include "sql/operator/update_logical_operator.h"
+#include "sql/operator/update_physical_operator.h"
 #include "sql/operator/explain_logical_operator.h"
 #include "sql/operator/explain_physical_operator.h"
 #include "sql/operator/expr_vec_physical_operator.h"
@@ -71,6 +73,9 @@ RC PhysicalPlanGenerator::create(LogicalOperator &logical_operator, unique_ptr<P
       return create_plan(static_cast<InsertLogicalOperator &>(logical_operator), oper, session);
     } break;
 
+    case LogicalOperatorType::UPDATE: {
+      return create_plan(static_cast<UpdateLogicalOperator &>(logical_operator), oper, session);
+    }
     case LogicalOperatorType::DELETE: {
       return create_plan(static_cast<DeleteLogicalOperator &>(logical_operator), oper, session);
     } break;
@@ -468,4 +473,20 @@ RC PhysicalPlanGenerator::create_vec_plan(ExplainLogicalOperator &explain_oper, 
 
   oper = std::move(explain_physical_oper);
   return rc;
+}
+
+// 将扫描或过滤算子接到更新算子下。
+RC PhysicalPlanGenerator::create_plan(UpdateLogicalOperator &update, unique_ptr<PhysicalOperator> &oper, Session *session)
+{
+  if (update.children().size() != 1) {
+    return RC::INTERNAL;
+  }
+  unique_ptr<PhysicalOperator> child;
+  RC rc = create(*update.children().front(), child, session);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+  oper = make_unique<UpdatePhysicalOperator>(update.table(), update.field(), update.value());
+  oper->add_child(std::move(child));
+  return RC::SUCCESS;
 }

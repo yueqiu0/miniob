@@ -32,6 +32,7 @@ PlainCommunicator::PlainCommunicator()
 RC PlainCommunicator::read_event(SessionEvent *&event)
 {
   event = nullptr;
+  constexpr size_t max_query_size = 1024 * 1024;  // SQL 最多 1 MiB，不含结束符。
   string query;
   char   buf[8192];
 
@@ -52,6 +53,10 @@ RC PlainCommunicator::read_event(SessionEvent *&event)
 
     const char *end = static_cast<const char *>(std::memchr(buf, '\0', n));
     const size_t len = end ? end - buf : n;
+    if (len > max_query_size - query.size()) {
+      LOG_WARN("SQL request exceeds %zu bytes", max_query_size);
+      return RC::IOERR_TOO_LONG;
+    }
     query.append(buf, len);
     if (end != nullptr) {
       break;

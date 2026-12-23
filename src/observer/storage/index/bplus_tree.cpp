@@ -12,6 +12,7 @@ See the Mulan PSL v2 for more details. */
 // Created by Xie Meiyi
 // Rewritten by Longda & Wangyunlai
 //
+#include <limits>
 
 #include "storage/index/bplus_tree.h"
 #include "common/lang/lower_bound.h"
@@ -1900,6 +1901,47 @@ RC BplusTreeHandler::delete_entry(const char *user_key, const RID *rid)
 
 ////////////////////////////////////////////////////////////////////////////////
 
+// 计算联合索引扫描键中某个字段的补齐字节。
+// want_max 为 false 时返回该字段类型的最小值字节，否则返回最大值字节。
+static char index_field_pad_byte(AttrType type, bool want_max, int byte_index)
+{
+  switch (type) {
+    case AttrType::INTS:
+    case AttrType::DATES:
+    case AttrType::BOOLEANS: {
+      int32_t v = want_max ? numeric_limits<int32_t>::max() : numeric_limits<int32_t>::min();
+      return reinterpret_cast<const char *>(&v)[byte_index];
+    }
+    case AttrType::FLOATS: {
+      float v = want_max ? numeric_limits<float>::max() : -numeric_limits<float>::max();
+      return reinterpret_cast<const char *>(&v)[byte_index];
+    }
+    case AttrType::CHARS: return want_max ? (char)0xFF : (char)0x00;
+    default: return want_max ? (char)0xFF : (char)0x00;
+  }
+}
+
+// 联合索引的前缀扫描：扫描键只包含前面部分字段的值时(比如只给定了第一个字段的等值条件)，
+// 需要将剩余的字段补齐，才能保证扫描范围覆盖所有具有该前缀的键值。
+// 左边界将剩余字段补最小值，右边界将剩余字段补最大值。
+static void pad_index_scan_key(const IndexFileHeader &header, string &key, bool want_max)
+{
+  const int prefix_len = static_cast<int>(key.size());
+  const int field_num  = header.field_num > 0 ? header.field_num : 1;
+
+  int offset = 0;
+  for (int i = 0; i < field_num && offset < header.attr_length; i++) {
+    const AttrType type = header.field_num > 0 ? header.field_type[i] : header.attr_type;
+    const int      len  = header.field_num > 0 ? header.field_len[i] : header.attr_length;
+
+    const int begin = max(offset, prefix_len);
+    for (int j = begin; j < offset + len; j++) {
+      key.push_back(index_field_pad_byte(type, want_max, j - offset));
+    }
+    offset += len;
+  }
+}
+
 BplusTreeScanner::BplusTreeScanner(BplusTreeHandler &tree_handler)
     : tree_handler_(tree_handler), mtr_(tree_handler)
 {}
@@ -1919,6 +1961,25 @@ RC BplusTreeScanner::open(const char *left_user_key, int left_len, bool left_inc
   first_emitted_ = false;
 
   LatchMemo &latch_memo = mtr_.latch_memo();
+
+  // 联合索引前缀扫描时，扫描键可能只包含前面部分字段的值(长度小于索引键长度)。
+  // 这里补齐为完整键：左边界剩余字段补最小值，右边界剩余字段补最大值。
+  // 补齐后的键长度等于索引键长度，后续的处理与单字段索引一致。
+  const int32_t key_total_length = tree_handler_.file_header_.attr_length;
+  string        left_padded_key;
+  string        right_padded_key;
+  if (nullptr != left_user_key && left_len < key_total_length) {
+    left_padded_key.assign(left_user_key, left_len);
+    pad_index_scan_key(tree_handler_.file_header_, left_padded_key, false /*want_max*/);
+    left_user_key = left_padded_key.c_str();
+    left_len      = key_total_length;
+  }
+  if (nullptr != right_user_key && right_len < key_total_length) {
+    right_padded_key.assign(right_user_key, right_len);
+    pad_index_scan_key(tree_handler_.file_header_, right_padded_key, true /*want_max*/);
+    right_user_key = right_padded_key.c_str();
+    right_len      = key_total_length;
+  }
 
   // 校验输入的键值是否是合法范围
   if (left_user_key && right_user_key) {
@@ -1947,7 +2008,7 @@ RC BplusTreeScanner::open(const char *left_user_key, int left_len, bool left_inc
   } else {
 
     char *fixed_left_key = const_cast<char *>(left_user_key);
-    if (tree_handler_.file_header_.attr_type == AttrType::CHARS) {
+    if (tree_handler_.file_header_.attr_type == AttrType::CHARS && left_len < key_total_length) {
       bool should_inclusive_after_fix = false;
       rc = fix_user_key(left_user_key, left_len, true /*greater*/, &fixed_left_key, &should_inclusive_after_fix);
       if (OB_FAIL(rc)) {
@@ -2014,7 +2075,7 @@ RC BplusTreeScanner::open(const char *left_user_key, int left_len, bool left_inc
 
     char *fixed_right_key          = const_cast<char *>(right_user_key);
     bool  should_include_after_fix = false;
-    if (tree_handler_.file_header_.attr_type == AttrType::CHARS) {
+    if (tree_handler_.file_header_.attr_type == AttrType::CHARS && right_len < key_total_length) {
       rc = fix_user_key(right_user_key, right_len, false /*want_greater*/, &fixed_right_key, &should_include_after_fix);
       if (OB_FAIL(rc)) {
         LOG_WARN("failed to fix right user key. rc=%s", strrc(rc));

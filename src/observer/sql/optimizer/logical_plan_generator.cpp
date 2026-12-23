@@ -18,6 +18,7 @@ See the Mulan PSL v2 for more details. */
 
 #include "sql/operator/calc_logical_operator.h"
 #include "sql/operator/delete_logical_operator.h"
+#include "sql/operator/update_logical_operator.h"
 #include "sql/operator/explain_logical_operator.h"
 #include "sql/operator/insert_logical_operator.h"
 #include "sql/operator/join_logical_operator.h"
@@ -29,6 +30,7 @@ See the Mulan PSL v2 for more details. */
 
 #include "sql/stmt/calc_stmt.h"
 #include "sql/stmt/delete_stmt.h"
+#include "sql/stmt/update_stmt.h"
 #include "sql/stmt/explain_stmt.h"
 #include "sql/stmt/filter_stmt.h"
 #include "sql/stmt/insert_stmt.h"
@@ -60,6 +62,10 @@ RC LogicalPlanGenerator::create(Stmt *stmt, unique_ptr<LogicalOperator> &logical
       InsertStmt *insert_stmt = static_cast<InsertStmt *>(stmt);
 
       rc = create_plan(insert_stmt, logical_operator);
+    } break;
+
+    case StmtType::UPDATE: {
+      rc = create_plan(static_cast<UpdateStmt *>(stmt), logical_operator);
     } break;
 
     case StmtType::DELETE: {
@@ -355,5 +361,25 @@ RC LogicalPlanGenerator::create_group_by_plan(SelectStmt *select_stmt, unique_pt
   auto group_by_oper = make_unique<GroupByLogicalOperator>(std::move(group_by_expressions),
                                                            std::move(aggregate_expressions));
   logical_operator = std::move(group_by_oper);
+  return RC::SUCCESS;
+}
+
+// 有 WHERE 时先过滤，省略 WHERE 时更新全表。
+RC LogicalPlanGenerator::create_plan(UpdateStmt *stmt, unique_ptr<LogicalOperator> &logical_operator)
+{
+  unique_ptr<LogicalOperator> predicate;
+  RC rc = create_plan(stmt->filter_stmt(), predicate);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+
+  unique_ptr<LogicalOperator> input = make_unique<TableGetLogicalOperator>(stmt->table(), ReadWriteMode::READ_WRITE);
+  if (predicate) {
+    predicate->add_child(std::move(input));
+    input = std::move(predicate);
+  }
+
+  logical_operator = make_unique<UpdateLogicalOperator>(stmt->table(), stmt->field(), stmt->value());
+  logical_operator->add_child(std::move(input));
   return RC::SUCCESS;
 }

@@ -91,6 +91,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         FLOAT_T
         DATE_T
         TEXT_T
+        NULL_T
+        NOT
         VECTOR_T
         HELP
         EXIT

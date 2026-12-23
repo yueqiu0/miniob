@@ -89,6 +89,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         INT_T
         STRING_T
         FLOAT_T
+        DATE_T
         VECTOR_T
         HELP
         EXIT
@@ -379,6 +380,13 @@ attr_def:
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = $4;
+    }
+    | ID DATE_T
+    {
+      $$ = new AttrInfoSqlNode;
+      $$->type = AttrType::DATES;
+      $$->name = $1;
+      $$->length = 4;
     }
     | ID type
     {

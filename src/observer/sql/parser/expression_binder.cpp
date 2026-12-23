@@ -422,7 +422,16 @@ RC ExpressionBinder::bind_aggregate_expression(
   unique_ptr<Expression>        &child_expr = unbound_aggregate_expr->child();
   vector<unique_ptr<Expression>> child_bound_expressions;
 
-  if (child_expr->type() == ExprType::STAR && aggregate_type == AggregateExpr::Type::COUNT) {
+  if (child_expr == nullptr) {
+    LOG_WARN("aggregate function requires exactly one argument. function=%s", aggregate_name);
+    return RC::INVALID_ARGUMENT;
+  }
+
+  if (child_expr->type() == ExprType::STAR) {
+    if (aggregate_type != AggregateExpr::Type::COUNT) {
+      LOG_WARN("only COUNT accepts a star argument. function=%s", aggregate_name);
+      return RC::INVALID_ARGUMENT;
+    }
     ValueExpr *value_expr = new ValueExpr(Value(1));
     child_expr.reset(value_expr);
   } else {

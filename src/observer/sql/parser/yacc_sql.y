@@ -638,8 +638,14 @@ expression:
     ;
 
 aggregate_expression:
-    ID LBRACE expression RBRACE {
-      $$ = create_aggregate_expression($1, $3, sql_string, &@$);
+    ID LBRACE expression_list RBRACE {
+      // Resolve validates the arity of the aggregate call.
+      unique_ptr<vector<unique_ptr<Expression>>> arguments($3);
+      Expression *child = arguments->size() == 1 ? arguments->front().release() : nullptr;
+      $$ = create_aggregate_expression($1, child, sql_string, &@$);
+    }
+    | ID LBRACE RBRACE {
+      $$ = create_aggregate_expression($1, nullptr, sql_string, &@$);
     }
     ;
 

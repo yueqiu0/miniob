@@ -169,7 +169,11 @@ RC ExpressionBinder::bind_unbound_field_expression(
 
     Field      field(table, field_meta);
     FieldExpr *field_expr = new FieldExpr(field);
-    field_expr->set_name(field_name);
+    if (context_.query_tables().size() > 1 && !is_blank(table_name)) {
+      field_expr->set_name(string(table_name) + "." + field_name);
+    } else {
+      field_expr->set_name(field_name);
+    }
     bound_expressions.emplace_back(field_expr);
   }
 

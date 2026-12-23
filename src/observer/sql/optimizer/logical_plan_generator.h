@@ -20,6 +20,7 @@ See the Mulan PSL v2 for more details. */
 
 class Stmt;
 class CalcStmt;
+class Expression;
 class SelectStmt;
 class FilterStmt;
 class InsertStmt;
@@ -48,4 +49,7 @@ private:
   RC create_group_by_plan(SelectStmt *select_stmt, unique_ptr<LogicalOperator> &logical_operator);
 
   int implicit_cast_cost(AttrType from, AttrType to);
+
+  /// 如果比较表达式两侧的类型不一致，尝试对其中一侧做隐式类型转换
+  RC cast_comparison_operands(unique_ptr<Expression> &left, unique_ptr<Expression> &right);
 };

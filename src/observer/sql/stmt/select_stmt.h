@@ -30,8 +30,8 @@ class Table;
 class SelectStmt : public Stmt
 {
 public:
-  SelectStmt()                          = default;
-  ~SelectStmt() override                 = default;
+  SelectStmt()           = default;
+  ~SelectStmt() override = default;
 
   StmtType type() const override { return StmtType::SELECT; }
 

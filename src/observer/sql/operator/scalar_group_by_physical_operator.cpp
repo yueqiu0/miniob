@@ -82,13 +82,15 @@ RC ScalarGroupByPhysicalOperator::open(Trx *trx)
     return rc;
   }
 
-  // 得到最终聚合后的值
-  if (group_value_) {
-    rc = evaluate(*group_value_);
+  // 无分组聚合在空输入上也有一个结果。
+  if (group_value_ == nullptr) {
+    AggregatorList aggregators;
+    create_aggregator_list(aggregators);
+    group_value_ = make_unique<GroupValueType>(std::move(aggregators), CompositeTuple{});
   }
 
   emitted_ = false;
-  return rc;
+  return evaluate(*group_value_);
 }
 
 RC ScalarGroupByPhysicalOperator::next()

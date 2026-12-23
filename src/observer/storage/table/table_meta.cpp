@@ -86,9 +86,11 @@ RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *
 
   for (size_t i = 0; i < attributes.size(); i++) {
     const AttrInfoSqlNode &attr_info = attributes[i];
+    const bool nullable = attr_info.nullable &&
+                          std::find(primary_keys.begin(), primary_keys.end(), attr_info.name) == primary_keys.end();
     // `i` is the col_id of fields[i]
     rc = fields_[i + trx_field_num].init(
-      attr_info.name.c_str(), attr_info.type, field_offset, attr_info.length, true /*visible*/, i, attr_info.nullable);
+      attr_info.name.c_str(), attr_info.type, field_offset, attr_info.length, true /*visible*/, i, nullable);
     if (OB_FAIL(rc)) {
       LOG_ERROR("Failed to init field meta. table name=%s, field name: %s", name, attr_info.name.c_str());
       return rc;
@@ -98,8 +100,8 @@ RC TableMeta::init(int32_t table_id, const char *name, const vector<FieldMeta> *
   }
 
   primary_keys_ = primary_keys;
-  has_null_bitmap_ = false;
-  record_size_ = field_offset;
+  has_null_bitmap_ = storage_format == StorageFormat::ROW_FORMAT && storage_engine == StorageEngine::HEAP;
+  record_size_ = field_offset + null_bitmap_size();
 
   table_id_ = table_id;
   name_     = name;

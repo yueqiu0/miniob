@@ -500,6 +500,16 @@ nullable_value:
       $$ = new Value;
       $$->set_null();
     }
+    | '-' NUMBER
+    {
+      $$ = new Value(-(int)$2);
+      @$ = @1;
+    }
+    | '-' FLOAT
+    {
+      $$ = new Value(-(float)$2);
+      @$ = @1;
+    }
     ;
 value:
     NUMBER {
@@ -616,21 +626,21 @@ expression_condition_list:
 expression_condition:
     expression comp_op expression
     {
-      $$ = new ComparisonExpr($2, $1, $3);
+      $$ = new ComparisonExpr($2, unique_ptr<Expression>($1), unique_ptr<Expression>($3));
       $$->set_name(token_name(sql_string, &@$));
     }
     | expression IS NULL_T
     {
       Value null_value;
       null_value.set_null();
-      $$ = new ComparisonExpr(IS_NULL, $1, new ValueExpr(null_value));
+      $$ = new ComparisonExpr(IS_NULL, unique_ptr<Expression>($1), unique_ptr<Expression>(new ValueExpr(null_value)));
       $$->set_name(token_name(sql_string, &@$));
     }
     | expression IS NOT NULL_T
     {
       Value null_value;
       null_value.set_null();
-      $$ = new ComparisonExpr(IS_NOT_NULL, $1, new ValueExpr(null_value));
+      $$ = new ComparisonExpr(IS_NOT_NULL, unique_ptr<Expression>($1), unique_ptr<Expression>(new ValueExpr(null_value)));
       $$->set_name(token_name(sql_string, &@$));
     }
     ;

@@ -58,3 +58,14 @@ public:
 private:
   Mode mode_;
 };
+
+class AvgAggregator : public Aggregator
+{
+public:
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  double   sum_ = 0;
+  uint64_t count_ = 0;
+};

@@ -82,3 +82,32 @@ RC ExtremumAggregator::evaluate(Value &result)
   }
   return RC::SUCCESS;
 }
+
+RC AvgAggregator::accumulate(const Value &value)
+{
+  if (value.is_null()) {
+    return RC::SUCCESS;
+  }
+
+  switch (value.attr_type()) {
+    case AttrType::INTS: {
+      sum_ += value.get_int();
+    } break;
+    case AttrType::FLOATS: {
+      sum_ += value.get_float();
+    } break;
+    default: return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+  }
+  ++count_;
+  return RC::SUCCESS;
+}
+
+RC AvgAggregator::evaluate(Value &result)
+{
+  if (count_ == 0) {
+    result.set_null();
+  } else {
+    result.set_float(static_cast<float>(sum_ / count_));
+  }
+  return RC::SUCCESS;
+}

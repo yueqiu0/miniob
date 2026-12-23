@@ -45,3 +45,16 @@ public:
 private:
   int count_ = 0;
 };
+
+class ExtremumAggregator : public Aggregator
+{
+public:
+  enum class Mode { MIN, MAX };
+
+  explicit ExtremumAggregator(Mode mode) : mode_(mode) {}
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  Mode mode_;
+};

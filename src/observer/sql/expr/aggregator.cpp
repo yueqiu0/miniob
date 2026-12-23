@@ -52,3 +52,33 @@ RC CountAggregator::evaluate(Value &result)
   result.set_int(count_);
   return RC::SUCCESS;
 }
+
+RC ExtremumAggregator::accumulate(const Value &value)
+{
+  if (value.is_null()) {
+    return RC::SUCCESS;
+  }
+  if (value_.attr_type() == AttrType::UNDEFINED) {
+    value_ = value;
+    return RC::SUCCESS;
+  }
+
+  const int comparison = value.compare(value_);
+  if (comparison == INT32_MAX) {
+    return RC::UNSUPPORTED;
+  }
+  if ((mode_ == Mode::MIN && comparison < 0) || (mode_ == Mode::MAX && comparison > 0)) {
+    value_ = value;
+  }
+  return RC::SUCCESS;
+}
+
+RC ExtremumAggregator::evaluate(Value &result)
+{
+  if (value_.attr_type() == AttrType::UNDEFINED) {
+    result.set_null();
+  } else {
+    result = value_;
+  }
+  return RC::SUCCESS;
+}

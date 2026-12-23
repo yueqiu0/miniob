@@ -610,6 +610,14 @@ unique_ptr<Aggregator> AggregateExpr::create_aggregator() const
       aggregator = make_unique<SumAggregator>();
       break;
     }
+    case Type::MIN: {
+      aggregator = make_unique<ExtremumAggregator>(ExtremumAggregator::Mode::MIN);
+      break;
+    }
+    case Type::MAX: {
+      aggregator = make_unique<ExtremumAggregator>(ExtremumAggregator::Mode::MAX);
+      break;
+    }
     default: {
       ASSERT(false, "unsupported aggregate type");
       break;

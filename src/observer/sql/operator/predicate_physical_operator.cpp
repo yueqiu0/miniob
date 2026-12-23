@@ -20,7 +20,8 @@ See the Mulan PSL v2 for more details. */
 
 PredicatePhysicalOperator::PredicatePhysicalOperator(std::unique_ptr<Expression> expr) : expression_(std::move(expr))
 {
-  ASSERT(expression_->value_type() == AttrType::BOOLEANS, "predicate's expression should be BOOLEAN type");
+  const AttrType type = expression_->value_type();
+  ASSERT(type == AttrType::BOOLEANS || type == AttrType::NULLS, "predicate's expression should be BOOLEAN or NULL");
 }
 
 RC PredicatePhysicalOperator::open(Trx *trx)
@@ -52,7 +53,7 @@ RC PredicatePhysicalOperator::next()
       return rc;
     }
 
-    if (value.get_boolean()) {
+    if (!value.is_null() && value.get_boolean()) {
       return rc;
     }
   }

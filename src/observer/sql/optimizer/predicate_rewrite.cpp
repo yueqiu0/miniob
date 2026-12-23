@@ -41,16 +41,15 @@ RC PredicateRewriteRule::rewrite(unique_ptr<LogicalOperator> &oper, bool &change
   // 并且这个子节点可以判断为恒为TRUE，那么可以省略这个子节点，并把他的子节点们（就是孙子节点）接管过来
   // 如果可以判断恒为false，那么就可以删除子节点
   auto value_expr = static_cast<ValueExpr *>(expr.get());
-  bool bool_value = value_expr->get_value().get_boolean();
-  if (true == bool_value) {
-    vector<unique_ptr<LogicalOperator>> grand_child_opers;
-    grand_child_opers.swap(child_oper->children());
-    child_opers.clear();
-    for (auto &grand_child_oper : grand_child_opers) {
-      oper->add_child(std::move(grand_child_oper));
-    }
-  } else {
-    child_opers.clear();
+  const Value &value = value_expr->get_value();
+  if (value.is_null() || !value.get_boolean()) {
+    return RC::SUCCESS;
+  }
+  vector<unique_ptr<LogicalOperator>> grand_child_opers;
+  grand_child_opers.swap(child_oper->children());
+  child_opers.clear();
+  for (auto &grand_child_oper : grand_child_opers) {
+    oper->add_child(std::move(grand_child_oper));
   }
 
   change_made = true;

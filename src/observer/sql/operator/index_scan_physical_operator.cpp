@@ -124,7 +124,7 @@ RC IndexScanPhysicalOperator::filter(RowTuple &tuple, bool &result)
       return rc;
     }
 
-    bool tmp_result = value.get_boolean();
+    bool tmp_result = !value.is_null() && value.get_boolean();
     if (!tmp_result) {
       result = false;
       return rc;

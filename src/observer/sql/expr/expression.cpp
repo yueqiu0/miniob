@@ -172,25 +172,32 @@ RC ComparisonExpr::compare_value(const Value &left, const Value &right, bool &re
   return rc;
 }
 
+RC ComparisonExpr::evaluate_comparison(const Value &left, const Value &right, Value &result) const
+{
+  if (comp_ == IS_NULL || comp_ == IS_NOT_NULL) {
+    result.set_boolean(left.is_null() == (comp_ == IS_NULL));
+    return RC::SUCCESS;
+  }
+  if (left.is_null() || right.is_null()) {
+    result.set_null();
+    return RC::SUCCESS;
+  }
+  bool matched = false;
+  RC rc = compare_value(left, right, matched);
+  if (OB_SUCC(rc)) {
+    result.set_boolean(matched);
+  }
+  return rc;
+}
+
 RC ComparisonExpr::try_get_value(Value &cell) const
 {
-  if (left_->type() == ExprType::VALUE && right_->type() == ExprType::VALUE) {
-    ValueExpr *  left_value_expr  = static_cast<ValueExpr *>(left_.get());
-    ValueExpr *  right_value_expr = static_cast<ValueExpr *>(right_.get());
-    const Value &left_cell        = left_value_expr->get_value();
-    const Value &right_cell       = right_value_expr->get_value();
-
-    bool value = false;
-    RC   rc    = compare_value(left_cell, right_cell, value);
-    if (rc != RC::SUCCESS) {
-      LOG_WARN("failed to compare tuple cells. rc=%s", strrc(rc));
-    } else {
-      cell.set_boolean(value);
-    }
-    return rc;
+  if (left_->type() != ExprType::VALUE || right_->type() != ExprType::VALUE) {
+    return RC::INVALID_ARGUMENT;
   }
-
-  return RC::INVALID_ARGUMENT;
+  const Value &left = static_cast<ValueExpr *>(left_.get())->get_value();
+  const Value &right = static_cast<ValueExpr *>(right_.get())->get_value();
+  return evaluate_comparison(left, right, cell);
 }
 
 RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
@@ -209,13 +216,7 @@ RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
     return rc;
   }
 
-  bool bool_value = false;
-
-  rc = compare_value(left_value, right_value, bool_value);
-  if (rc == RC::SUCCESS) {
-    value.set_boolean(bool_value);
-  }
-  return rc;
+  return evaluate_comparison(left_value, right_value, value);
 }
 
 RC ComparisonExpr::eval(Chunk &chunk, vector<uint8_t> &select)
@@ -301,11 +302,16 @@ RC ConjunctionExpr::get_value(const Tuple &tuple, Value &value) const
   }
 
   Value tmp_value;
+  bool saw_unknown = false;
   for (const unique_ptr<Expression> &expr : children_) {
     rc = expr->get_value(tuple, tmp_value);
     if (rc != RC::SUCCESS) {
       LOG_WARN("failed to get value by child expression. rc=%s", strrc(rc));
       return rc;
+    }
+    if (tmp_value.is_null()) {
+      saw_unknown = true;
+      continue;
     }
     bool bool_value = tmp_value.get_boolean();
     if ((conjunction_type_ == Type::AND && !bool_value) || (conjunction_type_ == Type::OR && bool_value)) {
@@ -314,8 +320,11 @@ RC ConjunctionExpr::get_value(const Tuple &tuple, Value &value) const
     }
   }
 
-  bool default_value = (conjunction_type_ == Type::AND);
-  value.set_boolean(default_value);
+  if (saw_unknown) {
+    value.set_null();
+  } else {
+    value.set_boolean(conjunction_type_ == Type::AND);
+  }
   return rc;
 }
 

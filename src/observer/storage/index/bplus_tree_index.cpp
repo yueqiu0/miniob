@@ -94,6 +94,11 @@ RC BplusTreeIndex::close()
 
 RC BplusTreeIndex::insert_entry(const char *record, const RID *rid)
 {
+  for (const FieldMeta &field : field_metas_) {
+    if (table_->table_meta().is_record_null(record, field)) {
+      return RC::SUCCESS;
+    }
+  }
   string key_buffer;
   key_buffer.resize(key_length());
   const char *user_key = make_key(record, key_buffer.data());
@@ -119,6 +124,11 @@ RC BplusTreeIndex::insert_entry(const char *record, const RID *rid)
 
 RC BplusTreeIndex::delete_entry(const char *record, const RID *rid)
 {
+  for (const FieldMeta &field : field_metas_) {
+    if (table_->table_meta().is_record_null(record, field)) {
+      return RC::SUCCESS;
+    }
+  }
   string key_buffer;
   key_buffer.resize(key_length());
   const char *user_key = make_key(record, key_buffer.data());

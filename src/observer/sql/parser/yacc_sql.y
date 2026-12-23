@@ -165,6 +165,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 /** type 定义了各种解析后的结果输出的是什么类型。类型对应了 union 中的定义的成员变量名称 **/
 %type <number>              type
 %type <number>              opt_unique
+%type <number>              opt_nullable
 %type <condition>           condition
 %type <value>               value
 %type <number>              number
@@ -377,36 +378,47 @@ attr_def_list:
     ;
     
 attr_def:
-    ID type LBRACE number RBRACE 
+    ID type LBRACE number RBRACE opt_nullable
     {
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = $4;
+      $$->nullable = $6 != 0;
     }
-    | ID TEXT_T
+    | ID TEXT_T opt_nullable
     {
       // TEXT 复用定长字符串，写入时按字段长度截断。
       $$ = new AttrInfoSqlNode;
       $$->type = AttrType::CHARS;
       $$->name = $1;
       $$->length = 4096;
+      $$->nullable = $3 != 0;
     }
-    | ID DATE_T
+    | ID DATE_T opt_nullable
     {
       $$ = new AttrInfoSqlNode;
       $$->type = AttrType::DATES;
       $$->name = $1;
       $$->length = 4;
+      $$->nullable = $3 != 0;
     }
-    | ID type
+    | ID type opt_nullable
     {
       $$ = new AttrInfoSqlNode;
       $$->type = (AttrType)$2;
       $$->name = $1;
       $$->length = 4;
+      $$->nullable = $3 != 0;
     }
     ;
+
+opt_nullable:
+    %empty       { $$ = 1; }
+    | NULL_T     { $$ = 1; }
+    | NOT NULL_T { $$ = 0; }
+    ;
+
 number:
     NUMBER {$$ = $1;}
     ;

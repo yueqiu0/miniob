@@ -93,6 +93,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         TEXT_T
         NULL_T
         NOT
+        IS
         VECTOR_T
         HELP
         EXIT
@@ -168,9 +169,11 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <number>              opt_nullable
 %type <condition>           condition
 %type <value>               value
+%type <value>               nullable_value
 %type <number>              number
 %type <cstring>             relation
 %type <comp>                comp_op
+%type <comp>                null_predicate
 %type <rel_attr>            rel_attr
 %type <attr_infos>          attr_def_list
 %type <attr_info>           attr_def
@@ -466,16 +469,24 @@ insert_stmt:        /*insert   语句的语法解析树*/
     ;
 
 value_list:
-    value
+    nullable_value
     {
       $$ = new vector<Value>;
       $$->emplace_back(*$1);
       delete $1;
     }
-    | value_list COMMA value { 
+    | value_list COMMA nullable_value {
       $$ = $1;
       $$->emplace_back(*$3);
       delete $3;
+    }
+    ;
+nullable_value:
+    value
+    | NULL_T
+    {
+      $$ = new Value;
+      $$->set_null();
     }
     ;
 value:
@@ -516,7 +527,7 @@ delete_stmt:    /*  delete 语句的语法解析树*/
     }
     ;
 update_stmt:      /*  update 语句的语法解析树*/
-    UPDATE ID SET ID EQ value where 
+    UPDATE ID SET ID EQ nullable_value where
     {
       $$ = new ParsedSqlNode(SCF_UPDATE);
       $$->update.relation_name = $2;
@@ -682,7 +693,7 @@ condition_list:
     }
     ;
 condition:
-    rel_attr comp_op value
+    rel_attr comp_op nullable_value
     {
       $$ = new ConditionSqlNode;
       $$->left_is_attr = 1;
@@ -694,7 +705,7 @@ condition:
       delete $1;
       delete $3;
     }
-    | value comp_op value 
+    | nullable_value comp_op nullable_value
     {
       $$ = new ConditionSqlNode;
       $$->left_is_attr = 0;
@@ -718,7 +729,7 @@ condition:
       delete $1;
       delete $3;
     }
-    | value comp_op rel_attr
+    | nullable_value comp_op rel_attr
     {
       $$ = new ConditionSqlNode;
       $$->left_is_attr = 0;
@@ -730,6 +741,31 @@ condition:
       delete $1;
       delete $3;
     }
+    | rel_attr null_predicate
+    {
+      $$ = new ConditionSqlNode;
+      $$->left_is_attr = 1;
+      $$->left_attr = *$1;
+      $$->right_is_attr = 0;
+      $$->right_value.set_null();
+      $$->comp = $2;
+      delete $1;
+    }
+    | nullable_value null_predicate
+    {
+      $$ = new ConditionSqlNode;
+      $$->left_is_attr = 0;
+      $$->left_value = *$1;
+      $$->right_is_attr = 0;
+      $$->right_value.set_null();
+      $$->comp = $2;
+      delete $1;
+    }
+    ;
+
+null_predicate:
+    IS NULL_T { $$ = IS_NULL; }
+    | IS NOT NULL_T { $$ = IS_NOT_NULL; }
     ;
 
 comp_op:

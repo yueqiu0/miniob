@@ -420,6 +420,15 @@ opt_nullable:
     %empty       { $$ = 1; }
     | NULL_T     { $$ = 1; }
     | NOT NULL_T { $$ = 0; }
+    | ID
+    {
+      // NULLABLE is a contextual keyword in column definitions.
+      if (strcasecmp($1, "nullable") != 0) {
+        yyerror(&@1, sql_string, sql_result, scanner, "expected NULL, NOT NULL, or NULLABLE");
+        YYERROR;
+      }
+      $$ = 1;
+    }
     ;
 
 number:

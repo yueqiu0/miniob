@@ -108,6 +108,7 @@ public:
    * 如果当前的类型与期望获取的类型不符，就会执行转换操作
    */
   int      get_int() const;
+  int32_t  get_date() const;
   float    get_float() const;
   string   get_string() const;
   string_t get_string_t() const;
@@ -115,6 +116,7 @@ public:
 
 public:
   void set_int(int val);
+  void set_date(int32_t date);
   void set_float(float val);
   void set_string(const char *s, int len = 0);
   void set_empty_string(int len);

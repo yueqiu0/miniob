@@ -84,6 +84,13 @@ public:
 
   static RC cast_to(const Value &value, AttrType to_type, Value &result)
   {
+    if (value.is_null()) {
+      if (to_type <= AttrType::UNDEFINED || to_type >= AttrType::MAXTYPE) {
+        return RC::INVALID_ARGUMENT;
+      }
+      result.set_null();
+      return RC::SUCCESS;
+    }
     return DataType::type_instance(value.attr_type())->cast_to(value, to_type, result);
   }
 

@@ -193,6 +193,33 @@ int TableMeta::null_bitmap_size() const
   return has_null_bitmap_ ? (field_num() - sys_field_num() + 7) / 8 : 0;
 }
 
+bool TableMeta::is_record_null(const char *record, const FieldMeta &field) const
+{
+  const int field_id = field.field_id();
+  if (!has_null_bitmap_ || !field.visible() || field_id < 0 || field_id >= field_num() - sys_field_num()) {
+    return false;
+  }
+
+  const auto *bitmap = reinterpret_cast<const unsigned char *>(record + record_size_ - null_bitmap_size());
+  return (bitmap[field_id / 8] & (1u << (field_id % 8))) != 0;
+}
+
+void TableMeta::set_record_null(char *record, const FieldMeta &field, bool is_null) const
+{
+  const int field_id = field.field_id();
+  if (!has_null_bitmap_ || !field.visible() || field_id < 0 || field_id >= field_num() - sys_field_num()) {
+    return;
+  }
+
+  auto *bitmap = reinterpret_cast<unsigned char *>(record + record_size_ - null_bitmap_size());
+  const unsigned mask = 1u << (field_id % 8);
+  if (is_null) {
+    bitmap[field_id / 8] |= mask;
+  } else {
+    bitmap[field_id / 8] &= ~mask;
+  }
+}
+
 int TableMeta::serialize(ostream &ss) const
 {
   Json::Value table_value;

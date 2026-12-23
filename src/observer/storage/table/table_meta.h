@@ -72,6 +72,8 @@ public:
   int record_size() const;
   bool has_null_bitmap() const { return has_null_bitmap_; }
   int null_bitmap_size() const;
+  bool is_record_null(const char *record, const FieldMeta &field) const;
+  void set_record_null(char *record, const FieldMeta &field, bool is_null) const;
 
 public:
   int  serialize(ostream &os) const override;

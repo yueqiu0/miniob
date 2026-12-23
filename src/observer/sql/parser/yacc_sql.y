@@ -417,7 +417,7 @@ attr_def:
     ;
 
 opt_nullable:
-    %empty       { $$ = 1; }
+    %empty       { $$ = 0; }
     | NULL_T     { $$ = 1; }
     | NOT NULL_T { $$ = 0; }
     | ID

@@ -1,0 +1,2 @@
+### 2026-12-23 14:49:38.601
+CREATE TABLE multi_index3(id int, col1 int, col2 float, col3 char, col4 date, col5 int, col6 int);

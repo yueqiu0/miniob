@@ -139,6 +139,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   Expression *                               expression;
   vector<unique_ptr<Expression>> *           expression_list;
   vector<Value> *                            value_list;
+  vector<vector<Value>> *                    insert_value_list;
   vector<ConditionSqlNode> *                 condition_list;
   vector<RelAttrSqlNode> *                   rel_attr_list;
   vector<JoinSqlNode> *                      join_list;
@@ -155,6 +156,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %destructor { delete $$; } <expression>
 %destructor { delete $$; } <expression_list>
 %destructor { delete $$; } <value_list>
+%destructor { delete $$; } <insert_value_list>
 %destructor { delete $$; } <condition_list>
 // %destructor { delete $$; } <rel_attr_list>
 %destructor { delete $$; } <join_list>
@@ -181,6 +183,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <attr_infos>          attr_def_list
 %type <attr_info>           attr_def
 %type <value_list>          value_list
+%type <insert_value_list>   insert_values
 %type <condition_list>      where
 %type <condition_list>      condition_list
 %type <expression_list>     expression_where
@@ -475,12 +478,27 @@ attr_list:
     ;
 
 insert_stmt:        /*insert   语句的语法解析树*/
-    INSERT INTO ID VALUES LBRACE value_list RBRACE 
+    INSERT INTO ID VALUES insert_values
     {
       $$ = new ParsedSqlNode(SCF_INSERT);
       $$->insertion.relation_name = $3;
-      $$->insertion.values.swap(*$6);
-      delete $6;
+      $$->insertion.values.swap(*$5);
+      delete $5;
+    }
+    ;
+
+insert_values:
+    LBRACE value_list RBRACE
+    {
+      $$ = new vector<vector<Value>>;
+      $$->emplace_back(*$2);
+      delete $2;
+    }
+    | insert_values COMMA LBRACE value_list RBRACE
+    {
+      $$ = $1;
+      $$->emplace_back(*$4);
+      delete $4;
     }
     ;
 

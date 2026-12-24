@@ -106,6 +106,10 @@ RC LogicalPlanGenerator::create_plan(SelectStmt *select_stmt, unique_ptr<Logical
   for (unique_ptr<Expression> &filter_expr : filter_exprs) {
     if (filter_expr->type() == ExprType::COMPARISON) {
       auto cmp_expr = static_cast<ComparisonExpr *>(filter_expr.get());
+      // 集合右侧必须保留子查询节点，逐个元素进行类型转换。
+      if (cmp_expr->comp() == IN_OP || cmp_expr->comp() == NOT_IN_OP) {
+        continue;
+      }
       rc            = cast_comparison_operands(cmp_expr->left(), cmp_expr->right());
       if (OB_FAIL(rc)) {
         LOG_WARN("failed to cast comparison operands. rc=%s", strrc(rc));

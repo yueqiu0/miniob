@@ -15,8 +15,23 @@ See the Mulan PSL v2 for more details. */
 #include "sql/optimizer/predicate_pushdown_rewriter.h"
 #include "common/log/log.h"
 #include "sql/expr/expression.h"
+#include "sql/expr/expression_iterator.h"
 #include "sql/operator/logical_operator.h"
 #include "sql/operator/table_get_logical_operator.h"
+
+// 关联条件必须保留在能访问外层行和事务的过滤算子中。
+static bool requires_outer_context(Expression &expr)
+{
+  if (expr.type() == ExprType::SUBQUERY || expr.type() == ExprType::OUTER_FIELD) {
+    return true;
+  }
+  bool found = false;
+  ExpressionIterator::iterate_child_expr(expr, [&](unique_ptr<Expression> &child) {
+    found = found || requires_outer_context(*child);
+    return RC::SUCCESS;
+  });
+  return found;
+}
 
 RC PredicatePushdownRewriter::rewrite(unique_ptr<LogicalOperator> &oper, bool &change_made)
 {
@@ -116,9 +131,9 @@ RC PredicatePushdownRewriter::get_exprs_can_pushdown(
       }
     }
   } else if (expr->type() == ExprType::COMPARISON) {
-    // 如果是比较操作，并且比较的左边或右边是表某个列值，那么就下推下去
-
-    pushdown_exprs.emplace_back(std::move(expr));
+    if (!requires_outer_context(*expr)) {
+      pushdown_exprs.emplace_back(std::move(expr));
+    }
   }
   return rc;
 }

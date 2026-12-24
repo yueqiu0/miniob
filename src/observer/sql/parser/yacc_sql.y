@@ -140,6 +140,9 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   AttrInfoSqlNode *                          attr_info;
   Expression *                               expression;
   vector<unique_ptr<Expression>> *           expression_list;
+  OrderBySqlNode *                           order_by_item;
+  vector<OrderBySqlNode> *                   order_by_list;
+  bool                                       order_direction;
   vector<Value> *                            value_list;
   vector<vector<Value>> *                    insert_value_list;
   vector<ConditionSqlNode> *                 condition_list;
@@ -157,6 +160,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %destructor { delete $$; } <attr_infos>
 %destructor { delete $$; } <expression>
 %destructor { delete $$; } <expression_list>
+%destructor { delete $$; } <order_by_item>
+%destructor { delete $$; } <order_by_list>
 %destructor { delete $$; } <value_list>
 %destructor { delete $$; } <insert_value_list>
 %destructor { delete $$; } <condition_list>
@@ -199,6 +204,10 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <expression>          aggregate_expression
 %type <expression_list>     expression_list
 %type <expression_list>     group_by
+%type <order_by_list>       order_by
+%type <order_by_list>       order_by_list
+%type <order_by_item>       order_by_item
+%type <order_direction>     order_direction
 %type <cstring>             fields_terminated_by
 %type <cstring>             enclosed_by
 %type <sql_node>            calc_stmt
@@ -586,7 +595,7 @@ update_stmt:      /*  update 语句的语法解析树*/
     }
     ;
 select_stmt:        /*  select 语句的语法解析树*/
-    SELECT expression_list FROM from_clause expression_where group_by
+    SELECT expression_list FROM from_clause expression_where group_by order_by
     {
       $$ = new ParsedSqlNode(SCF_SELECT);
       if ($2 != nullptr) {
@@ -616,6 +625,11 @@ select_stmt:        /*  select 语句的语法解析树*/
       if ($6 != nullptr) {
         $$->selection.group_by.swap(*$6);
         delete $6;
+      }
+
+      if ($7 != nullptr) {
+        $$->selection.order_by.swap(*$7);
+        delete $7;
       }
     }
     ;
@@ -957,6 +971,47 @@ group_by:
       $$ = $3;
     }
     ;
+order_by:
+    %empty
+    {
+      $$ = nullptr;
+    }
+    | ORDER BY order_by_list
+    {
+      $$ = $3;
+    }
+    ;
+
+order_by_list:
+    order_by_item
+    {
+      $$ = new vector<OrderBySqlNode>;
+      $$->emplace_back(std::move(*$1));
+      delete $1;
+    }
+    | order_by_list COMMA order_by_item
+    {
+      $$ = $1;
+      $$->emplace_back(std::move(*$3));
+      delete $3;
+    }
+    ;
+
+order_by_item:
+    expression order_direction
+    {
+      $$ = new OrderBySqlNode;
+      $$->expression.reset($1);
+      $$->asc = $2;
+    }
+    ;
+
+order_direction:
+    %empty { $$ = true; }
+    | ASC  { $$ = true; }
+    | DESC { $$ = false; }
+    ;
+
 load_data_stmt:
     LOAD DATA INFILE SSS INTO TABLE ID fields_terminated_by enclosed_by
     {

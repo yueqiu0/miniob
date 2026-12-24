@@ -102,12 +102,19 @@ struct JoinSqlNode
   vector<unique_ptr<Expression>> conditions;     ///< join的on条件，使用AND串联起来多个条件
 };
 
+struct OrderBySqlNode
+{
+  unique_ptr<Expression> expression;  ///< 排序表达式
+  bool                   asc = true;  ///< 是否升序
+};
+
 struct SelectSqlNode
 {
   vector<unique_ptr<Expression>> expressions;  ///< 查询的表达式
   vector<string>                 relations;    ///< 查询的表
   vector<unique_ptr<Expression>> conditions;   ///< 查询条件，使用AND串联起来多个条件
   vector<unique_ptr<Expression>> group_by;     ///< group by clause
+  vector<OrderBySqlNode>          order_by;     ///< order by clause
 };
 
 /**

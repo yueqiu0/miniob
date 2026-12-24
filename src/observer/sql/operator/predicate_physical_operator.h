@@ -43,4 +43,8 @@ public:
 
 private:
   unique_ptr<Expression> expression_;
+  RC next_match();
+  bool materialize_ = false;
+  vector<unique_ptr<ValueListTuple>> matches_;
+  size_t cursor_ = 0;
 };

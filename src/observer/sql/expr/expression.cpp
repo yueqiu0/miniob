@@ -15,6 +15,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/expr/expression.h"
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
+#include "sql/parser/parse_defs.h"
 
 using namespace std;
 
@@ -58,6 +59,8 @@ bool ValueExpr::equal(const Expression &other) const
   const auto &other_value_expr = static_cast<const ValueExpr &>(other);
   return value_.compare(other_value_expr.get_value()) == 0;
 }
+
+SubqueryExpr::~SubqueryExpr() = default;
 
 RC ValueExpr::get_value(const Tuple &tuple, Value &value) const
 {

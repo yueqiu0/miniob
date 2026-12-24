@@ -23,6 +23,7 @@ See the Mulan PSL v2 for more details. */
 #include "storage/common/chunk.h"
 
 class Tuple;
+class ParsedSqlNode;
 
 /**
  * @defgroup Expression
@@ -47,6 +48,7 @@ enum class ExprType
   CONJUNCTION,  ///< 多个表达式使用同一种关系(AND或OR)来联结
   ARITHMETIC,   ///< 算术运算
   AGGREGATION,  ///< 聚合运算
+  SUBQUERY,     ///< 子查询。在resolver阶段执行并改写为常量表达式
 };
 
 /**
@@ -257,9 +259,29 @@ private:
 };
 
 /**
- * @brief 类型转换表达式
+ * @brief 子查询表达式
  * @ingroup Expression
+ * @details 仅用于语法解析后暂存子查询的语法树，在resolver阶段(SelectStmt::create)执行子查询，
+ * 并改写为常量表达式或比较表达式的组合，不会在执行阶段求值。
  */
+class SubqueryExpr : public Expression
+{
+public:
+  explicit SubqueryExpr(unique_ptr<ParsedSqlNode> sql_node) : sql_node_(std::move(sql_node)) {}
+  virtual ~SubqueryExpr();
+
+  unique_ptr<Expression> copy() const override { return nullptr; }  // 不会被copy
+
+  ExprType type() const override { return ExprType::SUBQUERY; }
+  AttrType value_type() const override { return AttrType::UNDEFINED; }
+
+  RC get_value(const Tuple &tuple, Value &value) const override { return RC::INTERNAL; }
+
+  ParsedSqlNode *sql_node() const { return sql_node_.get(); }
+
+private:
+  unique_ptr<ParsedSqlNode> sql_node_;
+};
 class CastExpr : public Expression
 {
 public:

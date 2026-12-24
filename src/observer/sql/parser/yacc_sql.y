@@ -107,6 +107,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         ON
         INNER
         JOIN
+        IN
         LOAD
         DATA
         INFILE

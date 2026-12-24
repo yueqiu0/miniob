@@ -53,6 +53,8 @@ enum CompOp
   GREAT_THAN,   ///< ">"
   IS_NULL,
   IS_NOT_NULL,
+  IN_OP,       ///< "IN (子查询)"
+  NOT_IN_OP,   ///< "NOT IN (子查询)"
   NO_OP
 };
 

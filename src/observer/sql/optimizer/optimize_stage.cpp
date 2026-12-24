@@ -33,6 +33,19 @@ See the Mulan PSL v2 for more details. */
 using namespace std;
 using namespace common;
 
+static bool contains_order_by(LogicalOperator &oper)
+{
+  if (oper.type() == LogicalOperatorType::ORDER_BY) {
+    return true;
+  }
+  for (const auto &child : oper.children()) {
+    if (contains_order_by(*child)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool reads_null_bitmap(LogicalOperator &oper)
 {
   if (oper.type() == LogicalOperatorType::TABLE_GET) {
@@ -92,7 +105,7 @@ RC OptimizeStage::handle_request(SQLStageEvent *sql_event)
   Optimizer optimizer;
   // TODO: error handle
   unique_ptr<PhysicalOperator> physical_operator;
-  if (sql_event->session_event()->session()->use_cascade()) {
+  if (sql_event->session_event()->session()->use_cascade() && !contains_order_by(*logical_operator)) {
     physical_operator = optimizer.optimize(logical_operator.get());
     if (!physical_operator) {
       rc = RC::INTERNAL;
@@ -134,7 +147,7 @@ RC OptimizeStage::generate_physical_plan(
   }
   if (session->get_execution_mode() == ExecutionMode::CHUNK_ITERATOR &&
       LogicalOperator::can_generate_vectorized_operator(logical_operator->type()) &&
-      !uses_null_predicate && !reads_null_bitmap(*logical_operator)) {
+      !contains_order_by(*logical_operator) && !uses_null_predicate && !reads_null_bitmap(*logical_operator)) {
     LOG_TRACE("use chunk iterator");
     session->set_used_chunk_mode(true);
     rc    = physical_plan_generator_.create_vec(*logical_operator, physical_operator, session);

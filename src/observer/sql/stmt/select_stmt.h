@@ -19,6 +19,7 @@ See the Mulan PSL v2 for more details. */
 #include "storage/field/field.h"
 
 class FieldMeta;
+class BinderContext;
 class FilterStmt;
 class Db;
 class Table;
@@ -36,7 +37,9 @@ public:
   StmtType type() const override { return StmtType::SELECT; }
 
 public:
-  static RC create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt);
+  static RC create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt, BinderContext *parent = nullptr);
+  bool correlated() const { return correlated_; }
+  unique_ptr<SelectStmt> clone() const;
 
 public:
   const vector<Table *> &tables() const { return tables_; }
@@ -48,6 +51,7 @@ public:
 private:
   vector<unique_ptr<Expression>> query_expressions_;
   vector<Table *>                tables_;
+  bool                           correlated_ = false;
   vector<unique_ptr<Expression>> filter_expressions_;
   vector<unique_ptr<Expression>> group_by_;
 };

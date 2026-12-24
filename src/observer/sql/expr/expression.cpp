@@ -215,6 +215,55 @@ RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
     LOG_WARN("failed to get value of left expression. rc=%s", strrc(rc));
     return rc;
   }
+  // 集合中匹配项优先；未匹配且存在未知比较时保留 NULL。
+  if (comp_ == IN_OP || comp_ == NOT_IN_OP) {
+    if (right_->type() != ExprType::SUBQUERY) {
+      return RC::INTERNAL;
+    }
+    vector<Value> values;
+    rc = static_cast<const SubqueryExpr &>(*right_).evaluate(tuple, values);
+    if (rc != RC::SUCCESS) {
+      return rc;
+    }
+    bool unknown = false;
+    for (const Value &candidate : values) {
+      if (left_value.is_null() || candidate.is_null()) {
+        unknown = true;
+        continue;
+      }
+      Value converted;
+      const Value *lhs = &left_value;
+      const Value *rhs = &candidate;
+      if (lhs->attr_type() != rhs->attr_type()) {
+        const int to_right = DataType::type_instance(lhs->attr_type())->cast_cost(rhs->attr_type());
+        const int to_left = DataType::type_instance(rhs->attr_type())->cast_cost(lhs->attr_type());
+        if (to_right == INT32_MAX && to_left == INT32_MAX) {
+          return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+        }
+        if (to_right <= to_left) {
+          rc = Value::cast_to(*lhs, rhs->attr_type(), converted);
+          lhs = &converted;
+        } else {
+          rc = Value::cast_to(*rhs, lhs->attr_type(), converted);
+          rhs = &converted;
+        }
+        if (rc != RC::SUCCESS) {
+          return rc;
+        }
+      }
+      if (lhs->compare(*rhs) == 0) {
+        value.set_boolean(comp_ == IN_OP);
+        return RC::SUCCESS;
+      }
+    }
+    if (unknown) {
+      value.set_null();
+    } else {
+      value.set_boolean(comp_ == NOT_IN_OP);
+    }
+    return RC::SUCCESS;
+  }
+
   rc = right_->get_value(tuple, right_value);
   if (rc != RC::SUCCESS) {
     LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));

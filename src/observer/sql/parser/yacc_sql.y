@@ -198,6 +198,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <cstring>             enclosed_by
 %type <sql_node>            calc_stmt
 %type <sql_node>            select_stmt
+%type <sql_node>            subquery
 %type <sql_node>            insert_stmt
 %type <sql_node>            update_stmt
 %type <sql_node>            delete_stmt
@@ -598,6 +599,12 @@ select_stmt:        /*  select 语句的语法解析树*/
       }
     }
     ;
+subquery:
+    LBRACE select_stmt RBRACE
+    {
+      $$ = $2;
+    }
+    ;
 calc_stmt:
     CALC expression_list
     {
@@ -639,6 +646,27 @@ expression_condition:
     expression comp_op expression
     {
       $$ = new ComparisonExpr($2, unique_ptr<Expression>($1), unique_ptr<Expression>($3));
+      $$->set_name(token_name(sql_string, &@$));
+    }
+    | expression comp_op subquery
+    {
+      SubqueryExpr *subquery_expr = new SubqueryExpr(unique_ptr<ParsedSqlNode>($3));
+      subquery_expr->set_name(token_name(sql_string, &@3));
+      $$ = new ComparisonExpr($2, unique_ptr<Expression>($1), unique_ptr<Expression>(subquery_expr));
+      $$->set_name(token_name(sql_string, &@$));
+    }
+    | expression IN subquery
+    {
+      SubqueryExpr *subquery_expr = new SubqueryExpr(unique_ptr<ParsedSqlNode>($3));
+      subquery_expr->set_name(token_name(sql_string, &@3));
+      $$ = new ComparisonExpr(IN_OP, unique_ptr<Expression>($1), unique_ptr<Expression>(subquery_expr));
+      $$->set_name(token_name(sql_string, &@$));
+    }
+    | expression NOT IN subquery
+    {
+      SubqueryExpr *subquery_expr = new SubqueryExpr(unique_ptr<ParsedSqlNode>($4));
+      subquery_expr->set_name(token_name(sql_string, &@4));
+      $$ = new ComparisonExpr(NOT_IN_OP, unique_ptr<Expression>($1), unique_ptr<Expression>(subquery_expr));
       $$->set_name(token_name(sql_string, &@$));
     }
     | expression IS NULL_T

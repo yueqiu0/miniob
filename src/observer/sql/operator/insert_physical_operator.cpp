@@ -19,24 +19,33 @@ See the Mulan PSL v2 for more details. */
 
 using namespace std;
 
-InsertPhysicalOperator::InsertPhysicalOperator(Table *table, vector<Value> &&values)
+InsertPhysicalOperator::InsertPhysicalOperator(Table *table, vector<vector<Value>> &&values)
     : table_(table), values_(std::move(values))
 {}
 
 RC InsertPhysicalOperator::open(Trx *trx)
 {
-  Record record;
-  RC     rc = table_->make_record(static_cast<int>(values_.size()), values_.data(), record);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to make record. rc=%s", strrc(rc));
-    return rc;
+  // 先为每一行生成记录，任何一行失败则不插入任何数据，保证多行插入的原子性
+  vector<Record> records;
+  records.reserve(values_.size());
+  for (const vector<Value> &row_values : values_) {
+    Record record;
+    RC     rc = table_->make_record(static_cast<int>(row_values.size()), row_values.data(), record);
+    if (rc != RC::SUCCESS) {
+      LOG_WARN("failed to make record. rc=%s", strrc(rc));
+      return rc;
+    }
+    records.emplace_back(std::move(record));
   }
 
-  rc = trx->insert_record(table_, record);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to insert record by transaction. rc=%s", strrc(rc));
+  for (Record &record : records) {
+    RC rc = trx->insert_record(table_, record);
+    if (rc != RC::SUCCESS) {
+      LOG_WARN("failed to insert record by transaction. rc=%s", strrc(rc));
+      return rc;
+    }
   }
-  return rc;
+  return RC::SUCCESS;
 }
 
 RC InsertPhysicalOperator::next() { return RC::RECORD_EOF; }

@@ -14,6 +14,8 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <shared_mutex>
+
 #include "common/sys/rc.h"
 #include "common/lang/vector.h"
 #include "common/lang/string.h"
@@ -70,6 +72,10 @@ public:
   RC create_table(const char *table_name, span<const AttrInfoSqlNode> attributes, const vector<string> &primary_keys,
       const StorageFormat storage_format = StorageFormat::ROW_FORMAT);
 
+  RC drop_table(const char *table_name);
+
+  std::shared_mutex &table_catalog_mutex() { return table_catalog_mutex_; }
+
   /**
    * @brief 根据表名查找表
    */
@@ -105,6 +111,8 @@ public:
   oceanbase::ObLsm *lsm() { return lsm_; }
 
 private:
+  RC cleanup_dropped_table(const string &meta_file);
+
   /// @brief 打开所有的表。在数据库初始化的时候会执行
   RC open_all_tables();
   /// @brief 恢复数据。在数据库初始化的时候运行。
@@ -136,6 +144,7 @@ private:
 private:
   string                         name_;                 ///< 数据库名称
   string                         path_;                 ///< 数据库文件存放的目录
+  std::shared_mutex table_catalog_mutex_;
   unordered_map<string, Table *> opened_tables_;        ///< 当前所有打开的表
   unique_ptr<BufferPoolManager>  buffer_pool_manager_;  ///< 当前数据库的buffer pool管理器
   unique_ptr<LogHandler>         log_handler_;          ///< 当前数据库的日志处理器

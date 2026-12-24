@@ -46,6 +46,7 @@ enum class PhysicalOperatorType
   PROJECT_VEC,
   CALC,
   STRING_LIST,
+  UPDATE,
   DELETE,
   INSERT,
   SCALAR_GROUP_BY,
@@ -53,6 +54,7 @@ enum class PhysicalOperatorType
   GROUP_BY_VEC,
   AGGREGATE_VEC,
   EXPR_VEC,
+  ORDER_BY,
 };
 
 /**

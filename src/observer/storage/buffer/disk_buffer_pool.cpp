@@ -569,15 +569,14 @@ RC DiskBufferPool::flush_page_internal(Frame &frame)
 RC DiskBufferPool::flush_all_pages()
 {
   list<Frame *> used = frame_manager_.find_list(id());
+  RC rc = RC::SUCCESS;
   for (Frame *frame : used) {
-    RC rc = flush_page(*frame);
-    frame->unpin();
-    if (rc != RC::SUCCESS) {
-      LOG_WARN("failed to flush all pages");
-      return rc;
+    if (OB_SUCC(rc)) {
+      rc = flush_page(*frame);
     }
+    frame->unpin();
   }
-  return RC::SUCCESS;
+  return rc;
 }
 
 RC DiskBufferPool::recover_page(PageNum page_num)

@@ -139,7 +139,11 @@ public:
         return rc;
       }
 
-      result = this_value.compare(other_value);
+      if (this_value.is_null() || other_value.is_null()) {
+        result = static_cast<int>(other_value.is_null()) - static_cast<int>(this_value.is_null());
+      } else {
+        result = this_value.compare(other_value);
+      }
       if (0 != result) {
         return rc;
       }
@@ -195,9 +199,15 @@ public:
 
     FieldExpr       *field_expr = speces_[index];
     const FieldMeta *field_meta = field_expr->field().meta();
+    const char      *record_data = record_->data();
+    if (table_->table_meta().is_record_null(record_data, *field_meta)) {
+      cell.set_null();
+      return RC::SUCCESS;
+    }
+
     cell.reset();
     cell.set_type(field_meta->type());
-    cell.set_data(this->record_->data() + field_meta->offset(), field_meta->len());
+    cell.set_data(record_data + field_meta->offset(), field_meta->len());
     return RC::SUCCESS;
   }
 

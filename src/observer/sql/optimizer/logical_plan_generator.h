@@ -20,10 +20,12 @@ See the Mulan PSL v2 for more details. */
 
 class Stmt;
 class CalcStmt;
+class Expression;
 class SelectStmt;
 class FilterStmt;
 class InsertStmt;
 class DeleteStmt;
+class UpdateStmt;
 class ExplainStmt;
 class LogicalOperator;
 
@@ -40,10 +42,14 @@ private:
   RC create_plan(SelectStmt *select_stmt, unique_ptr<LogicalOperator> &logical_operator);
   RC create_plan(FilterStmt *filter_stmt, unique_ptr<LogicalOperator> &logical_operator);
   RC create_plan(InsertStmt *insert_stmt, unique_ptr<LogicalOperator> &logical_operator);
+  RC create_plan(UpdateStmt *stmt, unique_ptr<LogicalOperator> &logical_operator);
   RC create_plan(DeleteStmt *delete_stmt, unique_ptr<LogicalOperator> &logical_operator);
   RC create_plan(ExplainStmt *explain_stmt, unique_ptr<LogicalOperator> &logical_operator);
 
   RC create_group_by_plan(SelectStmt *select_stmt, unique_ptr<LogicalOperator> &logical_operator);
 
   int implicit_cast_cost(AttrType from, AttrType to);
+
+  /// 如果比较表达式两侧的类型不一致，尝试对其中一侧做隐式类型转换
+  RC cast_comparison_operands(unique_ptr<Expression> &left, unique_ptr<Expression> &right);
 };

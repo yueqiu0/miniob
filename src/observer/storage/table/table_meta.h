@@ -41,6 +41,12 @@ public:
 
   RC add_index(const IndexMeta &index);
 
+  /**
+   * @brief 删除一个索引的元数据
+   * @param name 索引名
+   */
+  RC remove_index(const char *name);
+
 public:
   int32_t             table_id() const { return table_id_; }
   const char         *name() const;
@@ -64,6 +70,10 @@ public:
   const vector<string> &primary_keys() const { return primary_keys_; }
 
   int record_size() const;
+  bool has_null_bitmap() const { return has_null_bitmap_; }
+  int null_bitmap_size() const;
+  bool is_record_null(const char *record, const FieldMeta &field) const;
+  void set_record_null(char *record, const FieldMeta &field, bool is_null) const;
 
 public:
   int  serialize(ostream &os) const override;
@@ -83,4 +93,5 @@ protected:
   StorageEngine     storage_engine_;
 
   int record_size_ = 0;
+  bool has_null_bitmap_ = false;
 };

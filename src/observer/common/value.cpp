@@ -110,11 +110,35 @@ void Value::reset()
   own_data_  = false;
 }
 
+void Value::set_null()
+{
+  reset();
+  attr_type_        = AttrType::NULLS;
+  value_.int_value_ = 0;
+}
+
+void Value::set_type(AttrType type)
+{
+  if (type == AttrType::NULLS) {
+    set_null();
+  } else {
+    attr_type_ = type;
+  }
+}
+
 void Value::set_data(char *data, int length)
 {
   switch (attr_type_) {
+    case AttrType::NULLS: {
+      set_null();
+    } break;
     case AttrType::CHARS: {
       set_string(data, length);
+    } break;
+    case AttrType::DATES: {
+      ASSERT(length == sizeof(int32_t), "invalid date length");
+      memcpy(&value_.int_value_, data, sizeof(int32_t));
+      length_ = sizeof(int32_t);
     } break;
     case AttrType::INTS: {
       value_.int_value_ = *(int *)data;
@@ -132,6 +156,20 @@ void Value::set_data(char *data, int length)
       LOG_WARN("unknown data type: %d", attr_type_);
     } break;
   }
+}
+
+void Value::set_date(int32_t date)
+{
+  reset();
+  attr_type_        = AttrType::DATES;
+  value_.int_value_ = date;
+  length_           = sizeof(date);
+}
+
+int32_t Value::get_date() const
+{
+  ASSERT(attr_type_ == AttrType::DATES, "expected DATE");
+  return value_.int_value_;
 }
 
 void Value::set_int(int val)
@@ -194,8 +232,14 @@ void Value::set_empty_string(int len)
 void Value::set_value(const Value &value)
 {
   switch (value.attr_type_) {
+    case AttrType::NULLS: {
+      set_null();
+    } break;
     case AttrType::INTS: {
       set_int(value.get_int());
+    } break;
+    case AttrType::DATES: {
+      set_date(value.get_date());
     } break;
     case AttrType::FLOATS: {
       set_float(value.get_float());
@@ -215,16 +259,21 @@ void Value::set_value(const Value &value)
 void Value::set_string_from_other(const Value &other)
 {
   ASSERT(attr_type_ == AttrType::CHARS, "attr type is not CHARS");
-  if (own_data_ && other.value_.pointer_value_ != nullptr && length_ != 0) {
+  if (own_data_ && other.value_.pointer_value_ != nullptr) {
     this->value_.pointer_value_ = new char[this->length_ + 1];
     memcpy(this->value_.pointer_value_, other.value_.pointer_value_, this->length_);
     this->value_.pointer_value_[this->length_] = '\0';
+  } else {
+    this->value_.pointer_value_ = nullptr;
   }
 }
 
 char *Value::data() const
 {
   switch (attr_type_) {
+    case AttrType::NULLS: {
+      return nullptr;
+    } break;
     case AttrType::CHARS: {
       return value_.pointer_value_;
     } break;
@@ -236,6 +285,9 @@ char *Value::data() const
 
 string Value::to_string() const
 {
+  if (is_null()) {
+    return "NULL";
+  }
   string res;
   RC     rc = DataType::type_instance(this->attr_type_)->to_string(*this, res);
   if (OB_FAIL(rc)) {

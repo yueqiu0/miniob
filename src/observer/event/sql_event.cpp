@@ -16,8 +16,18 @@ See the Mulan PSL v2 for more details. */
 
 #include "event/session_event.h"
 #include "sql/stmt/stmt.h"
+#include "storage/db/db.h"
 
 SQLStageEvent::SQLStageEvent(SessionEvent *event, const string &sql) : session_event_(event), sql_(sql) {}
+
+void SQLStageEvent::lock_table_catalog(Db &db, bool exclusive)
+{
+  if (exclusive) {
+    catalog_write_lock_ = std::unique_lock(db.table_catalog_mutex());
+  } else {
+    catalog_read_lock_ = std::shared_lock(db.table_catalog_mutex());
+  }
+}
 
 SQLStageEvent::~SQLStageEvent() noexcept
 {

@@ -15,6 +15,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/expr/expression.h"
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
+#include "sql/parser/parse_defs.h"
 
 using namespace std;
 
@@ -56,8 +57,17 @@ bool ValueExpr::equal(const Expression &other) const
     return false;
   }
   const auto &other_value_expr = static_cast<const ValueExpr &>(other);
-  return value_.compare(other_value_expr.get_value()) == 0;
+  const Value &other_value = other_value_expr.get_value();
+  if (value_.attr_type() != other_value.attr_type()) {
+    return false;
+  }
+  if (value_.is_null()) {
+    return true;
+  }
+  return value_.compare(other_value) == 0;
 }
+
+SubqueryExpr::~SubqueryExpr() = default;
 
 RC ValueExpr::get_value(const Tuple &tuple, Value &value) const
 {
@@ -172,25 +182,32 @@ RC ComparisonExpr::compare_value(const Value &left, const Value &right, bool &re
   return rc;
 }
 
+RC ComparisonExpr::evaluate_comparison(const Value &left, const Value &right, Value &result) const
+{
+  if (comp_ == IS_NULL || comp_ == IS_NOT_NULL) {
+    result.set_boolean(left.is_null() == (comp_ == IS_NULL));
+    return RC::SUCCESS;
+  }
+  if (left.is_null() || right.is_null()) {
+    result.set_null();
+    return RC::SUCCESS;
+  }
+  bool matched = false;
+  RC rc = compare_value(left, right, matched);
+  if (OB_SUCC(rc)) {
+    result.set_boolean(matched);
+  }
+  return rc;
+}
+
 RC ComparisonExpr::try_get_value(Value &cell) const
 {
-  if (left_->type() == ExprType::VALUE && right_->type() == ExprType::VALUE) {
-    ValueExpr *  left_value_expr  = static_cast<ValueExpr *>(left_.get());
-    ValueExpr *  right_value_expr = static_cast<ValueExpr *>(right_.get());
-    const Value &left_cell        = left_value_expr->get_value();
-    const Value &right_cell       = right_value_expr->get_value();
-
-    bool value = false;
-    RC   rc    = compare_value(left_cell, right_cell, value);
-    if (rc != RC::SUCCESS) {
-      LOG_WARN("failed to compare tuple cells. rc=%s", strrc(rc));
-    } else {
-      cell.set_boolean(value);
-    }
-    return rc;
+  if (left_->type() != ExprType::VALUE || right_->type() != ExprType::VALUE) {
+    return RC::INVALID_ARGUMENT;
   }
-
-  return RC::INVALID_ARGUMENT;
+  const Value &left = static_cast<ValueExpr *>(left_.get())->get_value();
+  const Value &right = static_cast<ValueExpr *>(right_.get())->get_value();
+  return evaluate_comparison(left, right, cell);
 }
 
 RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
@@ -209,13 +226,7 @@ RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
     return rc;
   }
 
-  bool bool_value = false;
-
-  rc = compare_value(left_value, right_value, bool_value);
-  if (rc == RC::SUCCESS) {
-    value.set_boolean(bool_value);
-  }
-  return rc;
+  return evaluate_comparison(left_value, right_value, value);
 }
 
 RC ComparisonExpr::eval(Chunk &chunk, vector<uint8_t> &select)
@@ -301,11 +312,16 @@ RC ConjunctionExpr::get_value(const Tuple &tuple, Value &value) const
   }
 
   Value tmp_value;
+  bool saw_unknown = false;
   for (const unique_ptr<Expression> &expr : children_) {
     rc = expr->get_value(tuple, tmp_value);
     if (rc != RC::SUCCESS) {
       LOG_WARN("failed to get value by child expression. rc=%s", strrc(rc));
       return rc;
+    }
+    if (tmp_value.is_null()) {
+      saw_unknown = true;
+      continue;
     }
     bool bool_value = tmp_value.get_boolean();
     if ((conjunction_type_ == Type::AND && !bool_value) || (conjunction_type_ == Type::OR && bool_value)) {
@@ -314,8 +330,11 @@ RC ConjunctionExpr::get_value(const Tuple &tuple, Value &value) const
     }
   }
 
-  bool default_value = (conjunction_type_ == Type::AND);
-  value.set_boolean(default_value);
+  if (saw_unknown) {
+    value.set_null();
+  } else {
+    value.set_boolean(conjunction_type_ == Type::AND);
+  }
   return rc;
 }
 
@@ -337,8 +356,14 @@ bool ArithmeticExpr::equal(const Expression &other) const
     return false;
   }
   auto &other_arith_expr = static_cast<const ArithmeticExpr &>(other);
-  return arithmetic_type_ == other_arith_expr.arithmetic_type() && left_->equal(*other_arith_expr.left_) &&
-         right_->equal(*other_arith_expr.right_);
+  if (arithmetic_type_ != other_arith_expr.arithmetic_type() || !left_->equal(*other_arith_expr.left_)) {
+    return false;
+  }
+  // 负号运算没有右子表达式
+  if (right_ == nullptr || other_arith_expr.right_ == nullptr) {
+    return right_ == nullptr && other_arith_expr.right_ == nullptr;
+  }
+  return right_->equal(*other_arith_expr.right_);
 }
 AttrType ArithmeticExpr::value_type() const
 {
@@ -358,6 +383,12 @@ AttrType ArithmeticExpr::value_type() const
 RC ArithmeticExpr::calc_value(const Value &left_value, const Value &right_value, Value &value) const
 {
   RC rc = RC::SUCCESS;
+
+  // 运算数中只要有一个是NULL，结果就是NULL
+  if (left_value.is_null() || right_value.is_null()) {
+    value.set_null();
+    return rc;
+  }
 
   const AttrType target_type = value_type();
   value.set_type(target_type);
@@ -471,10 +502,12 @@ RC ArithmeticExpr::get_value(const Tuple &tuple, Value &value) const
     LOG_WARN("failed to get value of left expression. rc=%s", strrc(rc));
     return rc;
   }
-  rc = right_->get_value(tuple, right_value);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
-    return rc;
+  if (right_ != nullptr) {
+    rc = right_->get_value(tuple, right_value);
+    if (rc != RC::SUCCESS) {
+      LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
+      return rc;
+    }
   }
   return calc_value(left_value, right_value, value);
 }
@@ -494,10 +527,12 @@ RC ArithmeticExpr::get_column(Chunk &chunk, Column &column)
     LOG_WARN("failed to get column of left expression. rc=%s", strrc(rc));
     return rc;
   }
-  rc = right_->get_column(chunk, right_column);
-  if (rc != RC::SUCCESS) {
-    LOG_WARN("failed to get column of right expression. rc=%s", strrc(rc));
-    return rc;
+  if (right_ != nullptr) {
+    rc = right_->get_column(chunk, right_column);
+    if (rc != RC::SUCCESS) {
+      LOG_WARN("failed to get column of right expression. rc=%s", strrc(rc));
+      return rc;
+    }
   }
   return calc_column(left_column, right_column, column);
 }
@@ -593,8 +628,24 @@ unique_ptr<Aggregator> AggregateExpr::create_aggregator() const
 {
   unique_ptr<Aggregator> aggregator;
   switch (aggregate_type_) {
+    case Type::COUNT: {
+      aggregator = make_unique<CountAggregator>();
+      break;
+    }
     case Type::SUM: {
       aggregator = make_unique<SumAggregator>();
+      break;
+    }
+    case Type::MIN: {
+      aggregator = make_unique<ExtremumAggregator>(ExtremumAggregator::Mode::MIN);
+      break;
+    }
+    case Type::MAX: {
+      aggregator = make_unique<ExtremumAggregator>(ExtremumAggregator::Mode::MAX);
+      break;
+    }
+    case Type::AVG: {
+      aggregator = make_unique<AvgAggregator>();
       break;
     }
     default: {

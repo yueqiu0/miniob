@@ -228,7 +228,7 @@ RC Table::make_record(int value_num, const Value *values, Record &record)
   for (int i = 0; i < value_num && OB_SUCC(rc); i++) {
     const FieldMeta *field = table_meta_.field(i + normal_field_start_index);
     const Value &    value = values[i];
-    if (field->type() != value.attr_type()) {
+    if (!value.is_null() && field->type() != value.attr_type()) {
       Value real_value;
       rc = Value::cast_to(value, field->type(), real_value);
       if (OB_FAIL(rc)) {
@@ -253,6 +253,18 @@ RC Table::make_record(int value_num, const Value *values, Record &record)
 
 RC Table::set_value_to_record(char *record_data, const Value &value, const FieldMeta *field)
 {
+  if (value.is_null()) {
+    if (!field->nullable()) {
+      LOG_WARN("NULL is not allowed. table=%s, field=%s", name(), field->name());
+      return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+    }
+    if (!table_meta_.has_null_bitmap()) {
+      return RC::UNSUPPORTED;
+    }
+    table_meta_.set_record_null(record_data, *field, true);
+    return RC::SUCCESS;
+  }
+
   size_t       copy_len = field->len();
   const size_t data_len = value.length();
   if (field->type() == AttrType::CHARS) {
@@ -261,6 +273,7 @@ RC Table::set_value_to_record(char *record_data, const Value &value, const Field
     }
   }
   memcpy(record_data + field->offset(), value.data(), copy_len);
+  table_meta_.set_record_null(record_data, *field, false);
   return RC::SUCCESS;
 }
 
@@ -274,9 +287,14 @@ RC Table::get_chunk_scanner(ChunkFileScanner &scanner, Trx *trx, ReadWriteMode m
   return engine_->get_chunk_scanner(scanner, trx, mode);
 }
 
-RC Table::create_index(Trx *trx, const FieldMeta *field_meta, const char *index_name)
+RC Table::create_index(Trx *trx, const vector<const FieldMeta *> &field_metas, const char *index_name, bool unique)
 {
-  return engine_->create_index(trx, field_meta, index_name);
+  return engine_->create_index(trx, field_metas, index_name, unique);
+}
+
+RC Table::drop_index(Trx *trx, const char *index_name)
+{
+  return engine_->drop_index(trx, index_name);
 }
 
 RC Table::delete_record(const Record &record)

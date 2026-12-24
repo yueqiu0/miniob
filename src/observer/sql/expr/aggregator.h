@@ -35,3 +35,37 @@ public:
   RC accumulate(const Value &value) override;
   RC evaluate(Value &result) override;
 };
+
+class CountAggregator : public Aggregator
+{
+public:
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  int count_ = 0;
+};
+
+class ExtremumAggregator : public Aggregator
+{
+public:
+  enum class Mode { MIN, MAX };
+
+  explicit ExtremumAggregator(Mode mode) : mode_(mode) {}
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  Mode mode_;
+};
+
+class AvgAggregator : public Aggregator
+{
+public:
+  RC accumulate(const Value &value) override;
+  RC evaluate(Value &result) override;
+
+private:
+  double   sum_ = 0;
+  uint64_t count_ = 0;
+};

@@ -14,6 +14,9 @@ See the Mulan PSL v2 for more details. */
 
 #pragma once
 
+#include <mutex>
+#include <shared_mutex>
+
 #include "common/lang/string.h"
 #include "common/lang/memory.h"
 #include "sql/operator/physical_operator.h"
@@ -21,6 +24,7 @@ See the Mulan PSL v2 for more details. */
 class SessionEvent;
 class Stmt;
 class ParsedSqlNode;
+class Db;
 
 /**
  * @brief 与SessionEvent类似，也是处理SQL请求的事件，只是用在SQL的不同阶段
@@ -44,7 +48,11 @@ public:
   void set_stmt(Stmt *stmt) { stmt_ = stmt; }
   void set_operator(unique_ptr<PhysicalOperator> oper) { operator_ = std::move(oper); }
 
+  void lock_table_catalog(Db &db, bool exclusive);
+
 private:
+  std::shared_lock<std::shared_mutex> catalog_read_lock_;
+  std::unique_lock<std::shared_mutex> catalog_write_lock_;
   SessionEvent                *session_event_ = nullptr;
   string                       sql_;             ///< 处理的SQL语句
   unique_ptr<ParsedSqlNode>    sql_node_;        ///< 语法解析后的SQL命令

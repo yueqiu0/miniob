@@ -23,12 +23,16 @@ See the Mulan PSL v2 for more details. */
 #include "common/lang/memory.h"
 #include "common/lang/sstream.h"
 #include "common/lang/functional.h"
+#include "common/lang/utility.h"
+#include "common/lang/vector.h"
 #include "common/log/log.h"
 #include "sql/parser/parse_defs.h"
 #include "storage/buffer/disk_buffer_pool.h"
 #include "storage/record/record_manager.h"
 #include "storage/index/latch_memo.h"
 #include "storage/index/bplus_tree_log.h"
+
+class FieldMeta;
 
 class BplusTreeHandler;
 class BplusTreeMiniTransaction;
@@ -50,8 +54,16 @@ enum class BplusTreeOperationType
 };
 
 /**
+ * @brief B+树索引支持的最大字段个数(联合索引)
+ * @ingroup BPlusTree
+ */
+static constexpr int BPLUS_TREE_MAX_INDEX_FIELD_NUM = 32;
+
+/**
  * @brief 属性比较(BplusTree)
  * @ingroup BPlusTree
+ * @details 单字段索引时使用 attr_type_/attr_length_ 比较；
+ * 联合索引时使用 field_layout_ 记录的各字段类型与长度逐字段比较。
  */
 class AttrComparator
 {
@@ -60,25 +72,58 @@ public:
   {
     attr_type_   = type;
     attr_length_ = length;
+    field_layout_.clear();
+  }
+
+  void init(const AttrType *field_types, const int32_t *field_lens, int32_t field_num)
+  {
+    attr_type_   = field_num > 0 ? field_types[0] : AttrType::UNDEFINED;
+    attr_length_ = 0;
+    field_layout_.clear();
+    field_layout_.reserve(field_num);
+    for (int32_t i = 0; i < field_num; i++) {
+      field_layout_.emplace_back(field_types[i], field_lens[i]);
+      attr_length_ += field_lens[i];
+    }
   }
 
   int attr_length() const { return attr_length_; }
 
   int operator()(const char *v1, const char *v2) const
   {
-    // TODO: optimized the comparison
-    Value left;
-    left.set_type(attr_type_);
-    left.set_data(v1, attr_length_);
-    Value right;
-    right.set_type(attr_type_);
-    right.set_data(v2, attr_length_);
-    return DataType::type_instance(attr_type_)->compare(left, right);
+    if (field_layout_.empty()) {
+      return compare_field(attr_type_, attr_length_, v1, v2);
+    }
+
+    // 联合索引：按字段顺序逐字段比较
+    int offset = 0;
+    for (const auto &field : field_layout_) {
+      int result = compare_field(field.first, field.second, v1 + offset, v2 + offset);
+      if (result != 0) {
+        return result;
+      }
+      offset += field.second;
+    }
+    return 0;
   }
 
 private:
-  AttrType attr_type_;
-  int      attr_length_;
+  static int compare_field(AttrType type, int length, const char *v1, const char *v2)
+  {
+    // TODO: optimized the comparison
+    Value left;
+    left.set_type(type);
+    left.set_data(v1, length);
+    Value right;
+    right.set_type(type);
+    right.set_data(v2, length);
+    return DataType::type_instance(type)->compare(left, right);
+  }
+
+private:
+  AttrType                    attr_type_;     // 单字段索引的字段类型
+  int                         attr_length_;   // 所有字段的总长度
+  vector<pair<AttrType, int>> field_layout_;  // 联合索引的字段布局；为空表示单字段索引
 };
 
 /**
@@ -90,6 +135,11 @@ class KeyComparator
 {
 public:
   void init(AttrType type, int length) { attr_comparator_.init(type, length); }
+
+  void init(const AttrType *field_types, const int32_t *field_lens, int32_t field_num)
+  {
+    attr_comparator_.init(field_types, field_lens, field_num);
+  }
 
   const AttrComparator &attr_comparator() const { return attr_comparator_; }
 
@@ -176,9 +226,15 @@ struct IndexFileHeader
   PageNum  root_page;          ///< 根节点在磁盘中的页号
   int32_t  internal_max_size;  ///< 内部节点最大的键值对数
   int32_t  leaf_max_size;      ///< 叶子节点最大的键值对数
-  int32_t  attr_length;        ///< 键值的长度
+  int32_t  attr_length;        ///< 键值的长度(所有索引字段的总长度)
   int32_t  key_length;         ///< attr length + sizeof(RID)
-  AttrType attr_type;          ///< 键值的类型
+  AttrType attr_type;          ///< 键值的类型(联合索引时为第一个字段的类型)
+
+  // 以下是联合索引扩展字段，追加在结构体末尾以保持与旧版本索引文件的前缀兼容。
+  // 旧版本索引文件这些字段为0(field_num为0表示单字段索引)。
+  int32_t  field_num;                                       ///< 索引包含的字段个数
+  AttrType field_type[BPLUS_TREE_MAX_INDEX_FIELD_NUM];      ///< 各字段的类型
+  int32_t  field_len[BPLUS_TREE_MAX_INDEX_FIELD_NUM];       ///< 各字段的长度
 
   const string to_string() const
   {
@@ -465,6 +521,13 @@ public:
       int internal_max_size = -1, int leaf_max_size = -1);
 
   /**
+   * @brief 创建一个B+树(联合索引)
+   * @param field_metas 索引包含的所有字段，键值为各字段值按顺序拼接
+   */
+  RC create(LogHandler &log_handler, BufferPoolManager &bpm, const char *file_name,
+      const vector<FieldMeta> &field_metas, int internal_max_size = -1, int leaf_max_size = -1);
+
+  /**
    * @brief 打开一个B+树
    * @param log_handler 记录日志
    * @param bpm 缓冲池管理器
@@ -544,6 +607,20 @@ private:
 
   bool validate_leaf_link(BplusTreeMiniTransaction &mtr);
   bool validate_node_recursive(BplusTreeMiniTransaction &mtr, Frame *frame);
+
+  /**
+   * @brief 根据file_header_初始化键值比较器
+   * @details 联合索引(field_num > 1)时使用文件中记录的字段布局逐字段比较，
+   * 否则使用attr_type/attr_length(兼容旧版索引文件，field_num为0)。
+   */
+  void init_key_comparator();
+
+  /**
+   * @brief 创建B+树的公共实现
+   * @param field_layout 联合索引的字段布局；为nullptr时表示单字段索引
+   */
+  RC create_impl(LogHandler &log_handler, DiskBufferPool &buffer_pool, AttrType attr_type, int attr_length,
+      const vector<pair<AttrType, int>> *field_layout, int internal_max_size, int leaf_max_size);
 
 protected:
   /**

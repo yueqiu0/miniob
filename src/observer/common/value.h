@@ -84,10 +84,17 @@ public:
 
   static RC cast_to(const Value &value, AttrType to_type, Value &result)
   {
+    if (value.is_null()) {
+      if (to_type <= AttrType::UNDEFINED || to_type >= AttrType::MAXTYPE) {
+        return RC::INVALID_ARGUMENT;
+      }
+      result.set_null();
+      return RC::SUCCESS;
+    }
     return DataType::type_instance(value.attr_type())->cast_to(value, to_type, result);
   }
 
-  void set_type(AttrType type) { this->attr_type_ = type; }
+  void set_type(AttrType type);
   void set_data(char *data, int length);
   void set_data(const char *data, int length) { this->set_data(const_cast<char *>(data), length); }
   void set_value(const Value &value);
@@ -101,6 +108,7 @@ public:
 
   int      length() const { return length_; }
   AttrType attr_type() const { return attr_type_; }
+  bool     is_null() const { return attr_type_ == AttrType::NULLS; }
 
 public:
   /**
@@ -108,13 +116,16 @@ public:
    * 如果当前的类型与期望获取的类型不符，就会执行转换操作
    */
   int      get_int() const;
+  int32_t  get_date() const;
   float    get_float() const;
   string   get_string() const;
   string_t get_string_t() const;
   bool     get_boolean() const;
 
 public:
+  void set_null();
   void set_int(int val);
+  void set_date(int32_t date);
   void set_float(float val);
   void set_string(const char *s, int len = 0);
   void set_empty_string(int len);

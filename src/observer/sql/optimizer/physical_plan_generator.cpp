@@ -12,6 +12,8 @@ See the Mulan PSL v2 for more details. */
 // Created by Wangyunlai on 2022/12/14.
 //
 
+#include <unordered_set>
+
 #include "common/log/log.h"
 #include "sql/expr/expression.h"
 #include "session/session.h"
@@ -20,6 +22,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/calc_physical_operator.h"
 #include "sql/operator/delete_logical_operator.h"
 #include "sql/operator/delete_physical_operator.h"
+#include "sql/operator/update_logical_operator.h"
+#include "sql/operator/update_physical_operator.h"
 #include "sql/operator/explain_logical_operator.h"
 #include "sql/operator/explain_physical_operator.h"
 #include "sql/operator/expr_vec_physical_operator.h"
@@ -30,6 +34,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/insert_physical_operator.h"
 #include "sql/operator/join_logical_operator.h"
 #include "sql/operator/nested_loop_join_physical_operator.h"
+#include "sql/operator/order_by_logical_operator.h"
+#include "sql/operator/order_by_physical_operator.h"
 #include "sql/operator/predicate_logical_operator.h"
 #include "sql/operator/predicate_physical_operator.h"
 #include "sql/operator/project_logical_operator.h"
@@ -43,6 +49,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/scalar_group_by_physical_operator.h"
 #include "sql/operator/table_scan_vec_physical_operator.h"
 #include "sql/optimizer/physical_plan_generator.h"
+#include "storage/index/index.h"
+#include "storage/table/table.h"
 
 using namespace std;
 
@@ -71,6 +79,9 @@ RC PhysicalPlanGenerator::create(LogicalOperator &logical_operator, unique_ptr<P
       return create_plan(static_cast<InsertLogicalOperator &>(logical_operator), oper, session);
     } break;
 
+    case LogicalOperatorType::UPDATE: {
+      return create_plan(static_cast<UpdateLogicalOperator &>(logical_operator), oper, session);
+    }
     case LogicalOperatorType::DELETE: {
       return create_plan(static_cast<DeleteLogicalOperator &>(logical_operator), oper, session);
     } break;
@@ -85,6 +96,10 @@ RC PhysicalPlanGenerator::create(LogicalOperator &logical_operator, unique_ptr<P
 
     case LogicalOperatorType::GROUP_BY: {
       return create_plan(static_cast<GroupByLogicalOperator &>(logical_operator), oper, session);
+    } break;
+
+    case LogicalOperatorType::ORDER_BY: {
+      return create_plan(static_cast<OrderByLogicalOperator &>(logical_operator), oper, session);
     } break;
 
     default: {
@@ -132,7 +147,7 @@ RC PhysicalPlanGenerator::create_plan(TableGetLogicalOperator &table_get_oper, u
     if (expr->type() == ExprType::COMPARISON) {
       auto comparison_expr = static_cast<ComparisonExpr *>(expr.get());
       // 简单处理，就找等值查询
-      if (comparison_expr->comp() != EQUAL_TO && comparison_expr->comp() != NOT_EQUAL) {
+      if (comparison_expr->comp() != EQUAL_TO) {
         continue;
       }
 
@@ -154,12 +169,15 @@ RC PhysicalPlanGenerator::create_plan(TableGetLogicalOperator &table_get_oper, u
         value_expr = static_cast<ValueExpr *>(left_expr.get());
       }
 
-      if (field_expr == nullptr) {
+      if (field_expr == nullptr || value_expr->get_value().is_null()) {
         continue;
       }
 
       const Field &field = field_expr->field();
       index              = table->find_index_by_field(field.field_name());
+      if (index != nullptr && index->index_meta().fields().size() != 1) {
+        index = nullptr;
+      }
       if (nullptr != index) {
         break;
       }
@@ -245,7 +263,7 @@ RC PhysicalPlanGenerator::create_plan(ProjectLogicalOperator &project_oper, uniq
 RC PhysicalPlanGenerator::create_plan(InsertLogicalOperator &insert_oper, unique_ptr<PhysicalOperator> &oper, Session* session)
 {
   Table                  *table           = insert_oper.table();
-  vector<Value>          &values          = insert_oper.values();
+  vector<vector<Value>>  &values          = insert_oper.values();
   InsertPhysicalOperator *insert_phy_oper = new InsertPhysicalOperator(table, std::move(values));
   oper.reset(insert_phy_oper);
   return RC::SUCCESS;
@@ -308,7 +326,25 @@ RC PhysicalPlanGenerator::create_plan(JoinLogicalOperator &join_oper, unique_ptr
     return RC::INTERNAL;
   }
   if (session->hash_join_on() && can_use_hash_join(join_oper)) {
-    // your code here
+    // 等值连接条件可以用hash join处理，数据量较大时比NestedLoopJoin高效
+    vector<unique_ptr<Expression>> left_exprs;
+    vector<unique_ptr<Expression>> right_exprs;
+    extract_hash_join_keys(join_oper, left_exprs, right_exprs);
+
+    unique_ptr<PhysicalOperator> join_physical_oper(
+        new HashJoinPhysicalOperator(std::move(left_exprs), std::move(right_exprs)));
+    for (auto &child_oper : child_opers) {
+      unique_ptr<PhysicalOperator> child_physical_oper;
+      rc = create(*child_oper, child_physical_oper, session);
+      if (rc != RC::SUCCESS) {
+        LOG_WARN("failed to create physical child oper. rc=%s", strrc(rc));
+        return rc;
+      }
+
+      join_physical_oper->add_child(std::move(child_physical_oper));
+    }
+
+    oper = std::move(join_physical_oper);
   } else {
     unique_ptr<PhysicalOperator> join_physical_oper(new NestedLoopJoinPhysicalOperator());
     for (auto &child_oper : child_opers) {
@@ -329,8 +365,82 @@ RC PhysicalPlanGenerator::create_plan(JoinLogicalOperator &join_oper, unique_ptr
 
 bool PhysicalPlanGenerator::can_use_hash_join(JoinLogicalOperator &join_oper)
 {
-  // your code here
+  vector<unique_ptr<Expression>> left_exprs;
+  vector<unique_ptr<Expression>> right_exprs;
+  return extract_hash_join_keys(join_oper, left_exprs, right_exprs);
+}
+
+namespace {
+
+/// 收集逻辑算子子树中涉及的表名
+void collect_join_child_tables(LogicalOperator *oper, unordered_set<string> &tables)
+{
+  if (oper->type() == LogicalOperatorType::TABLE_GET) {
+    tables.insert(static_cast<TableGetLogicalOperator *>(oper)->table()->name());
+    return;
+  }
+
+  for (unique_ptr<LogicalOperator> &child_oper : oper->children()) {
+    collect_join_child_tables(child_oper.get(), tables);
+  }
+}
+
+/// 获取表达式引用的字段所在的表。仅支持字段表达式(含CAST包裹的字段)
+bool get_join_key_table(Expression *expr, string &table_name)
+{
+  if (expr->type() == ExprType::FIELD) {
+    table_name = static_cast<FieldExpr *>(expr)->table_name();
+    return true;
+  }
+
+  if (expr->type() == ExprType::CAST) {
+    return get_join_key_table(static_cast<CastExpr *>(expr)->child().get(), table_name);
+  }
+
   return false;
+}
+
+}  // namespace
+
+bool PhysicalPlanGenerator::extract_hash_join_keys(JoinLogicalOperator &join_oper,
+    vector<unique_ptr<Expression>> &left_exprs, vector<unique_ptr<Expression>> &right_exprs)
+{
+  if (join_oper.children().size() != 2) {
+    return false;
+  }
+
+  unordered_set<string> left_tables;
+  unordered_set<string> right_tables;
+  collect_join_child_tables(join_oper.children()[0].get(), left_tables);
+  collect_join_child_tables(join_oper.children()[1].get(), right_tables);
+
+  for (unique_ptr<Expression> &predicate : join_oper.get_join_predicates()) {
+    if (predicate->type() != ExprType::COMPARISON) {
+      continue;
+    }
+
+    ComparisonExpr *cmp_expr = static_cast<ComparisonExpr *>(predicate.get());
+    if (cmp_expr->comp() != CompOp::EQUAL_TO) {
+      continue;
+    }
+
+    string left_table;
+    string right_table;
+    if (!get_join_key_table(cmp_expr->left().get(), left_table) ||
+        !get_join_key_table(cmp_expr->right().get(), right_table)) {
+      continue;
+    }
+
+    if (left_tables.count(left_table) > 0 && right_tables.count(right_table) > 0) {
+      left_exprs.emplace_back(cmp_expr->left()->copy());
+      right_exprs.emplace_back(cmp_expr->right()->copy());
+    } else if (left_tables.count(right_table) > 0 && right_tables.count(left_table) > 0) {
+      left_exprs.emplace_back(cmp_expr->right()->copy());
+      right_exprs.emplace_back(cmp_expr->left()->copy());
+    }
+  }
+
+  return !left_exprs.empty();
 }
 
 RC PhysicalPlanGenerator::create_plan(CalcLogicalOperator &logical_oper, unique_ptr<PhysicalOperator> &oper, Session* session)
@@ -369,6 +479,26 @@ RC PhysicalPlanGenerator::create_plan(GroupByLogicalOperator &logical_oper, uniq
 
   oper = std::move(group_by_oper);
   return rc;
+}
+
+RC PhysicalPlanGenerator::create_plan(OrderByLogicalOperator &logical_oper, unique_ptr<PhysicalOperator> &oper, Session *session)
+{
+  if (logical_oper.children().size() != 1) {
+    LOG_WARN("order by logical operator requires one child");
+    return RC::INTERNAL;
+  }
+
+  unique_ptr<PhysicalOperator> child_physical_oper;
+  RC rc = create(*logical_oper.children().front(), child_physical_oper, session);
+  if (OB_FAIL(rc)) {
+    LOG_WARN("failed to create child physical operator of order by operator. rc=%s", strrc(rc));
+    return rc;
+  }
+
+  auto order_by_oper = make_unique<OrderByPhysicalOperator>(std::move(logical_oper.order_by()));
+  order_by_oper->add_child(std::move(child_physical_oper));
+  oper = std::move(order_by_oper);
+  return RC::SUCCESS;
 }
 
 RC PhysicalPlanGenerator::create_vec_plan(TableGetLogicalOperator &table_get_oper, unique_ptr<PhysicalOperator> &oper, Session* session)
@@ -468,4 +598,20 @@ RC PhysicalPlanGenerator::create_vec_plan(ExplainLogicalOperator &explain_oper, 
 
   oper = std::move(explain_physical_oper);
   return rc;
+}
+
+// 将扫描或过滤算子接到更新算子下。
+RC PhysicalPlanGenerator::create_plan(UpdateLogicalOperator &update, unique_ptr<PhysicalOperator> &oper, Session *session)
+{
+  if (update.children().size() != 1) {
+    return RC::INTERNAL;
+  }
+  unique_ptr<PhysicalOperator> child;
+  RC rc = create(*update.children().front(), child, session);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+  oper = make_unique<UpdatePhysicalOperator>(update.table(), update.field(), update.value());
+  oper->add_child(std::move(child));
+  return RC::SUCCESS;
 }

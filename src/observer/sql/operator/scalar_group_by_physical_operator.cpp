@@ -28,12 +28,16 @@ RC ScalarGroupByPhysicalOperator::open(Trx *trx)
 {
   ASSERT(children_.size() == 1, "group by operator only support one child, but got %d", children_.size());
 
+  group_value_.reset();
+  emitted_ = false;
+
   PhysicalOperator &child = *children_[0];
   RC                rc    = child.open(trx);
   if (OB_FAIL(rc)) {
     LOG_INFO("failed to open child operator. rc=%s", strrc(rc));
     return rc;
   }
+  child_open_ = true;
 
   ExpressionTuple<Expression *> group_value_expression_tuple(value_expressions_);
 
@@ -43,6 +47,7 @@ RC ScalarGroupByPhysicalOperator::open(Trx *trx)
     Tuple *child_tuple = child.current_tuple();
     if (nullptr == child_tuple) {
       LOG_WARN("failed to get tuple from child operator. rc=%s", strrc(rc));
+      close();
       return RC::INTERNAL;
     }
 
@@ -58,6 +63,7 @@ RC ScalarGroupByPhysicalOperator::open(Trx *trx)
       rc = ValueListTuple::make(*child_tuple, child_tuple_to_value);
       if (OB_FAIL(rc)) {
         LOG_WARN("failed to make tuple to value list. rc=%s", strrc(rc));
+        close();
         return rc;
       }
 
@@ -69,6 +75,7 @@ RC ScalarGroupByPhysicalOperator::open(Trx *trx)
     rc = aggregate(get<0>(*group_value_), group_value_expression_tuple);
     if (OB_FAIL(rc)) {
       LOG_WARN("failed to aggregate values. rc=%s", strrc(rc));
+      close();
       return rc;
     }
   }
@@ -79,15 +86,22 @@ RC ScalarGroupByPhysicalOperator::open(Trx *trx)
 
   if (OB_FAIL(rc)) {
     LOG_WARN("failed to get next tuple. rc=%s", strrc(rc));
+    close();
     return rc;
   }
 
-  // 得到最终聚合后的值
-  if (group_value_) {
-    rc = evaluate(*group_value_);
+  // 无分组聚合在空输入上也有一个结果。
+  if (group_value_ == nullptr) {
+    AggregatorList aggregators;
+    create_aggregator_list(aggregators);
+    group_value_ = make_unique<GroupValueType>(std::move(aggregators), CompositeTuple{});
   }
 
   emitted_ = false;
+  rc = evaluate(*group_value_);
+  if (OB_FAIL(rc)) {
+    close();
+  }
   return rc;
 }
 
@@ -106,7 +120,10 @@ RC ScalarGroupByPhysicalOperator::close()
 {
   group_value_.reset();
   emitted_ = false;
-  children_[0]->close();
+  if (child_open_) {
+    child_open_ = false;
+    return children_[0]->close();
+  }
   return RC::SUCCESS;
 }
 

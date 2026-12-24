@@ -51,6 +51,10 @@ enum CompOp
   LESS_THAN,    ///< "<"
   GREAT_EQUAL,  ///< ">="
   GREAT_THAN,   ///< ">"
+  IS_NULL,
+  IS_NOT_NULL,
+  IN_OP,       ///< "IN (子查询)"
+  NOT_IN_OP,   ///< "NOT IN (子查询)"
   NO_OP
 };
 
@@ -86,12 +90,31 @@ struct ConditionSqlNode
  * 甚至可以包含复杂的表达式。
  */
 
+/**
+ * @brief 描述一个join的表及其连接条件
+ * @ingroup SQLParser
+ * @details INNER JOIN 语义上等价于笛卡尔积加上连接条件的过滤，
+ * 解析时会把 join 的表并入 relations，把 on 条件并入 conditions。
+ */
+struct JoinSqlNode
+{
+  string                         relation_name;  ///< join的表名
+  vector<unique_ptr<Expression>> conditions;     ///< join的on条件，使用AND串联起来多个条件
+};
+
+struct OrderBySqlNode
+{
+  unique_ptr<Expression> expression;  ///< 排序表达式
+  bool                   asc = true;  ///< 是否升序
+};
+
 struct SelectSqlNode
 {
   vector<unique_ptr<Expression>> expressions;  ///< 查询的表达式
   vector<string>                 relations;    ///< 查询的表
-  vector<ConditionSqlNode>       conditions;   ///< 查询条件，使用AND串联起来多个条件
+  vector<unique_ptr<Expression>> conditions;   ///< 查询条件，使用AND串联起来多个条件
   vector<unique_ptr<Expression>> group_by;     ///< group by clause
+  vector<OrderBySqlNode>          order_by;     ///< order by clause
 };
 
 /**
@@ -111,7 +134,7 @@ struct CalcSqlNode
 struct InsertSqlNode
 {
   string        relation_name;  ///< Relation to insert into
-  vector<Value> values;         ///< 要插入的值
+  vector<vector<Value>> values;         ///< 要插入的值，每个元素是一行数据
 };
 
 /**
@@ -146,6 +169,7 @@ struct AttrInfoSqlNode
   AttrType type;    ///< Type of attribute
   string   name;    ///< Attribute name
   size_t   length;  ///< Length of attribute
+  bool     nullable = false;  ///< Whether the column allows SQL NULL
 };
 
 /**
@@ -185,13 +209,14 @@ struct AnalyzeTableSqlNode
  * @brief 描述一个create index语句
  * @ingroup SQLParser
  * @details 创建索引时，需要指定索引名，表名，字段名。
- * 正常的SQL语句中，一个索引可能包含了多个字段，这里仅支持一个字段。
+ * 支持唯一索引(UNIQUE)与多字段联合索引。
  */
 struct CreateIndexSqlNode
 {
-  string index_name;      ///< Index name
-  string relation_name;   ///< Relation name
-  string attribute_name;  ///< Attribute name
+  bool          unique = false;  ///< 是否为唯一索引
+  string        index_name;      ///< Index name
+  string        relation_name;   ///< Relation name
+  vector<string> attribute_names;  ///< Attribute names, 联合索引包含多个字段
 };
 
 /**

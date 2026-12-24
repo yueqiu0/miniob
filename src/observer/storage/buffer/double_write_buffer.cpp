@@ -83,7 +83,14 @@ RC DiskDoubleWriteBuffer::flush_page()
       return rc;
     }
     pair.second->valid = false;
-    write_page_internal(pair.second);
+    rc = write_page_internal(pair.second);
+    if (OB_FAIL(rc)) {
+      pair.second->valid = true;
+      return rc;
+    }
+  }
+
+  for (const auto &pair : dblwr_pages_) {
     delete pair.second;
   }
 
@@ -100,6 +107,7 @@ RC DiskDoubleWriteBuffer::add_page(DiskBufferPool *bp, PageNum page_num, Page &p
   auto iter = dblwr_pages_.find(key);
   if (iter != dblwr_pages_.end()) {
     iter->second->page = page;
+    iter->second->valid = true;
     LOG_TRACE("[cache hit]add page into double write buffer. buffer_pool_id:%d,page_num:%d,lsn=%d, dwb size=%d",
               bp->id(), page_num, page.lsn, static_cast<int>(dblwr_pages_.size()));
     return write_page_internal(iter->second);

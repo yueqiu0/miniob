@@ -1,10 +1,9 @@
 deps/3rd/*
-.vscode
+.vscode/*
 !.vscode/tasks.json
 !.vscode/launch.json
 .VSCodeCounter/*
 docs/doxy/
-build/*
 build_*
 cmake-build-*/*
 build
@@ -23,10 +22,28 @@ GPATH
 GTAGS
 docs/book
 **/__pycache__
-#*#
+\#*#
 
 # ignore generated files
 src/observer/sql/parser/lex_sql.cpp
 src/observer/sql/parser/lex_sql.h
 src/observer/sql/parser/yacc_sql.cpp
 src/observer/sql/parser/yacc_sql.hpp
+
+# Local environment and runtime files
+.env
+.env.*
+!.env.example
+*.log
+*.pid
+core
+core.[0-9]*
+
+# CMake and test output
+CMakeCache.txt
+CMakeFiles/
+Testing/
+*.gcda
+*.gcno
+.pytest_cache/
+*.pyc

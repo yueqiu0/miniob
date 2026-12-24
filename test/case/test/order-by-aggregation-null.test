@@ -1,0 +1,31 @@
+-- echo 1. setup
+create table order_agg(id int, grp int null, score int null);
+insert into order_agg values(1, 2, 5);
+insert into order_agg values(2, null, 4);
+insert into order_agg values(3, 2, null);
+insert into order_agg values(4, 1, null);
+insert into order_agg values(5, 1, null);
+insert into order_agg values(6, null, 9);
+insert into order_agg values(7, 3, 5);
+
+-- echo 2. nullable sort keys and empty input
+select id from order_agg order by score asc, id desc;
+select id from order_agg order by score desc, id asc;
+select id from order_agg where id<0 order by score;
+select id from order_agg where id=1 order by score;
+
+-- echo 3. aggregate ordering
+select grp, count(*), sum(score) from order_agg group by grp order by sum(score) desc, grp;
+select grp from order_agg group by grp order by count(*) desc, grp;
+select grp from order_agg group by grp order by grp desc;
+select grp from order_agg group by grp order by sum(score)+count(*) desc;
+select grp+1, count(*) from order_agg group by grp+1 order by grp+1 desc;
+select count(*) from order_agg order by sum(score);
+select count(*), sum(score) from order_agg where id<0 order by sum(score);
+select grp, sum(score) from order_agg where id<0 group by grp order by sum(score);
+
+-- echo 4. invalid sort keys
+select grp from order_agg group by grp order by score;
+select id from order_agg order by count(*);
+select id from order_agg order by missing;
+select id from order_agg order by *;

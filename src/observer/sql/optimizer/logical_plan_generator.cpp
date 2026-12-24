@@ -332,60 +332,42 @@ RC LogicalPlanGenerator::create_group_by_plan(SelectStmt *select_stmt, unique_pt
 {
   vector<unique_ptr<Expression>> &group_by_expressions = select_stmt->group_by();
   vector<Expression *> aggregate_expressions;
-  vector<unique_ptr<Expression>> &query_expressions = select_stmt->query_expressions();
-  function<RC(unique_ptr<Expression>&)> collector = [&](unique_ptr<Expression> &expr) -> RC {
-    RC rc = RC::SUCCESS;
+  bool found_unbound_column = false;
+  function<RC(unique_ptr<Expression> &)> bind_group_by_expr = [&](unique_ptr<Expression> &expr) -> RC {
     if (expr->type() == ExprType::AGGREGATION) {
       expr->set_pos(aggregate_expressions.size() + group_by_expressions.size());
       aggregate_expressions.push_back(expr.get());
+      return RC::SUCCESS;
     }
-    rc = ExpressionIterator::iterate_child_expr(*expr, collector);
-    return rc;
-  };
 
-  function<RC(unique_ptr<Expression>&)> bind_group_by_expr = [&](unique_ptr<Expression> &expr) -> RC {
-    RC rc = RC::SUCCESS;
     for (size_t i = 0; i < group_by_expressions.size(); i++) {
-      auto &group_by = group_by_expressions[i];
-      if (expr->type() == ExprType::AGGREGATION) {
-        break;
-      } else if (expr->equal(*group_by)) {
+      if (expr->equal(*group_by_expressions[i])) {
         expr->set_pos(i);
-        continue;
-      } else {
-        rc = ExpressionIterator::iterate_child_expr(*expr, bind_group_by_expr);
+        return RC::SUCCESS;
       }
     }
-    return rc;
-  };
 
- bool found_unbound_column = false;
-  function<RC(unique_ptr<Expression>&)> find_unbound_column = [&](unique_ptr<Expression> &expr) -> RC {
-    RC rc = RC::SUCCESS;
-    if (expr->type() == ExprType::AGGREGATION) {
-      // do nothing
-    } else if (expr->pos() != -1) {
-      // do nothing
-    } else if (expr->type() == ExprType::FIELD) {
+    if (expr->type() == ExprType::FIELD) {
       found_unbound_column = true;
-    }else {
-      rc = ExpressionIterator::iterate_child_expr(*expr, find_unbound_column);
+      return RC::SUCCESS;
     }
-    return rc;
+
+    return ExpressionIterator::iterate_child_expr(*expr, bind_group_by_expr);
   };
-  
 
-  for (unique_ptr<Expression> &expression : query_expressions) {
-    bind_group_by_expr(expression);
+  for (unique_ptr<Expression> &expression : select_stmt->query_expressions()) {
+    RC rc = bind_group_by_expr(expression);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
   }
 
-  for (unique_ptr<Expression> &expression : query_expressions) {
-    find_unbound_column(expression);
-  }
-
-  // collect all aggregate expressions
-  for (unique_ptr<Expression> &expression : query_expressions) {
-    collector(expression);
+  // ORDER BY 也可以引用分组字段或需要计算的聚合函数。
+  for (OrderBySqlNode &order_item : select_stmt->order_by()) {
+    RC rc = bind_group_by_expr(order_item.expression);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
   }
 
   if (group_by_expressions.empty() && aggregate_expressions.empty()) {

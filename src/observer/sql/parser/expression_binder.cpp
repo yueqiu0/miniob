@@ -50,6 +50,11 @@ RC ExpressionBinder::bind_expression(unique_ptr<Expression> &expr, vector<unique
   }
 
   switch (expr->type()) {
+    case ExprType::SUBQUERY:
+    case ExprType::OUTER_FIELD:
+      bound_expressions.emplace_back(std::move(expr));
+      return RC::SUCCESS;
+
     case ExprType::STAR: {
       return bind_star_expression(expr, bound_expressions);
     } break;
@@ -142,20 +147,28 @@ RC ExpressionBinder::bind_unbound_field_expression(
   const char *table_name = unbound_field_expr->table_name();
   const char *field_name = unbound_field_expr->field_name();
 
+  // 逐层查找字段，同层重名报错，内层表名遮蔽外层表名。
   Table *table = nullptr;
-  if (is_blank(table_name)) {
-    if (context_.query_tables().size() != 1) {
-      LOG_INFO("cannot determine table for field: %s", field_name);
-      return RC::SCHEMA_TABLE_NOT_EXIST;
+  BinderContext *scope = &context_;
+  for (; scope != nullptr; scope = scope->parent()) {
+    if (!is_blank(table_name)) {
+      table = scope->find_table(table_name);
+    } else {
+      for (Table *candidate : scope->query_tables()) {
+        if (candidate->table_meta().field(field_name) != nullptr) {
+          if (table != nullptr) {
+            return RC::INVALID_ARGUMENT;
+          }
+          table = candidate;
+        }
+      }
     }
-
-    table = context_.query_tables()[0];
-  } else {
-    table = context_.find_table(table_name);
-    if (nullptr == table) {
-      LOG_INFO("no such table in from list: %s", table_name);
-      return RC::SCHEMA_TABLE_NOT_EXIST;
+    if (table != nullptr) {
+      break;
     }
+  }
+  if (table == nullptr) {
+    return is_blank(table_name) ? RC::SCHEMA_FIELD_MISSING : RC::SCHEMA_TABLE_NOT_EXIST;
   }
 
   if (0 == strcmp(field_name, "*")) {
@@ -167,7 +180,15 @@ RC ExpressionBinder::bind_unbound_field_expression(
       return RC::SCHEMA_FIELD_MISSING;
     }
 
-    Field      field(table, field_meta);
+    Field field(table, field_meta);
+    if (scope != &context_) {
+      // 跨层引用时中间查询也依赖外层，不能提前求值。
+      for (BinderContext *ctx = &context_; ctx != scope; ctx = ctx->parent()) {
+        ctx->mark_correlated();
+      }
+      bound_expressions.emplace_back(make_unique<OuterFieldExpr>(field, scope->row()));
+      return RC::SUCCESS;
+    }
     FieldExpr *field_expr = new FieldExpr(field);
     if (context_.query_tables().size() > 1 && !is_blank(table_name)) {
       field_expr->set_name(string(table_name) + "." + field_name);

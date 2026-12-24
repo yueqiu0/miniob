@@ -16,6 +16,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
 #include "sql/parser/parse_defs.h"
+#include "sql/stmt/select_stmt.h"
+#include "sql/expr/subquery_executor.h"
 
 using namespace std;
 
@@ -671,4 +673,55 @@ RC AggregateExpr::type_from_string(const char *type_str, AggregateExpr::Type &ty
     rc = RC::INVALID_ARGUMENT;
   }
   return rc;
+}
+
+void SubqueryExpr::bind(shared_ptr<SelectStmt> stmt, shared_ptr<OuterRow> row)
+{
+  stmt_ = std::move(stmt);
+  row_ = std::move(row);
+  sql_node_.reset();
+}
+
+unique_ptr<Expression> SubqueryExpr::copy() const
+{
+  auto copy = make_unique<SubqueryExpr>(nullptr);
+  copy->bind(stmt_, row_);
+  return copy;
+}
+
+AttrType SubqueryExpr::value_type() const
+{
+  return stmt_ ? stmt_->query_expressions().front()->value_type() : AttrType::UNDEFINED;
+}
+
+// 仅在子查询运行期间暴露外层当前行，跨层字段引用各自绑定的行。
+RC SubqueryExpr::evaluate(const Tuple &tuple, vector<Value> &values) const
+{
+  if (!stmt_ || !trx_) {
+    return RC::INTERNAL;
+  }
+  auto stmt = stmt_->clone();
+  row_->tuple = &tuple;
+  RC rc = execute_subquery(*stmt, trx_, values);
+  row_->tuple = nullptr;
+  return rc;
+}
+
+// 标量子查询空集返回 NULL，多行则报错。
+RC SubqueryExpr::get_value(const Tuple &tuple, Value &value) const
+{
+  vector<Value> values;
+  RC rc = evaluate(tuple, values);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+  if (values.size() > 1) {
+    return RC::INVALID_ARGUMENT;
+  }
+  if (values.empty()) {
+    value.set_null();
+  } else {
+    value = std::move(values.front());
+  }
+  return RC::SUCCESS;
 }

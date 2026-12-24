@@ -15,6 +15,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/predicate_physical_operator.h"
 #include "common/log/log.h"
 #include "sql/stmt/filter_stmt.h"
+#include "sql/expr/expression_iterator.h"
 #include "storage/field/field.h"
 #include "storage/record/record.h"
 
@@ -24,6 +25,18 @@ PredicatePhysicalOperator::PredicatePhysicalOperator(std::unique_ptr<Expression>
   ASSERT(type == AttrType::BOOLEANS || type == AttrType::NULLS, "predicate's expression should be BOOLEAN or NULL");
 }
 
+// 将当前事务传给谓词中所有子查询，包括类型转换下的子查询。
+static RC bind_subquery_trx(Expression &expr, Trx *trx)
+{
+  if (expr.type() == ExprType::SUBQUERY) {
+    static_cast<SubqueryExpr &>(expr).set_trx(trx);
+    return RC::SUCCESS;
+  }
+  return ExpressionIterator::iterate_child_expr(expr, [trx](unique_ptr<Expression> &child) {
+    return bind_subquery_trx(*child, trx);
+  });
+}
+
 RC PredicatePhysicalOperator::open(Trx *trx)
 {
   if (children_.size() != 1) {
@@ -31,7 +44,8 @@ RC PredicatePhysicalOperator::open(Trx *trx)
     return RC::INTERNAL;
   }
 
-  return children_[0]->open(trx);
+  RC rc = bind_subquery_trx(*expression_, trx);
+  return rc == RC::SUCCESS ? children_[0]->open(trx) : rc;
 }
 
 RC PredicatePhysicalOperator::next()

@@ -19,7 +19,11 @@ See the Mulan PSL v2 for more details. */
 class BinderContext
 {
 public:
-  BinderContext()          = default;
+  explicit BinderContext(BinderContext *parent = nullptr) : parent_(parent) {}
+  BinderContext *parent() const { return parent_; }
+  shared_ptr<OuterRow> row() const { return row_; }
+  bool correlated() const { return correlated_; }
+  void mark_correlated() { correlated_ = true; }
   virtual ~BinderContext() = default;
 
   void add_table(Table *table) { query_tables_.push_back(table); }
@@ -29,6 +33,9 @@ public:
   const vector<Table *> &query_tables() const { return query_tables_; }
 
 private:
+  BinderContext *parent_;
+  shared_ptr<OuterRow> row_ = make_shared<OuterRow>();
+  bool correlated_ = false;
   vector<Table *> query_tables_;
 };
 

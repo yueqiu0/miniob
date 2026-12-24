@@ -16,6 +16,8 @@ See the Mulan PSL v2 for more details. */
 #include "sql/expr/tuple.h"
 #include "sql/expr/arithmetic_operator.hpp"
 #include "sql/parser/parse_defs.h"
+#include "sql/stmt/select_stmt.h"
+#include "sql/expr/subquery_executor.h"
 
 using namespace std;
 
@@ -220,6 +222,55 @@ RC ComparisonExpr::get_value(const Tuple &tuple, Value &value) const
     LOG_WARN("failed to get value of left expression. rc=%s", strrc(rc));
     return rc;
   }
+  // 集合中匹配项优先；未匹配且存在未知比较时保留 NULL。
+  if (comp_ == IN_OP || comp_ == NOT_IN_OP) {
+    if (right_->type() != ExprType::SUBQUERY) {
+      return RC::INTERNAL;
+    }
+    vector<Value> values;
+    rc = static_cast<const SubqueryExpr &>(*right_).evaluate(tuple, values);
+    if (rc != RC::SUCCESS) {
+      return rc;
+    }
+    bool unknown = false;
+    for (const Value &candidate : values) {
+      if (left_value.is_null() || candidate.is_null()) {
+        unknown = true;
+        continue;
+      }
+      Value converted;
+      const Value *lhs = &left_value;
+      const Value *rhs = &candidate;
+      if (lhs->attr_type() != rhs->attr_type()) {
+        const int to_right = DataType::type_instance(lhs->attr_type())->cast_cost(rhs->attr_type());
+        const int to_left = DataType::type_instance(rhs->attr_type())->cast_cost(lhs->attr_type());
+        if (to_right == INT32_MAX && to_left == INT32_MAX) {
+          return RC::SCHEMA_FIELD_TYPE_MISMATCH;
+        }
+        if (to_right <= to_left) {
+          rc = Value::cast_to(*lhs, rhs->attr_type(), converted);
+          lhs = &converted;
+        } else {
+          rc = Value::cast_to(*rhs, lhs->attr_type(), converted);
+          rhs = &converted;
+        }
+        if (rc != RC::SUCCESS) {
+          return rc;
+        }
+      }
+      if (lhs->compare(*rhs) == 0) {
+        value.set_boolean(comp_ == IN_OP);
+        return RC::SUCCESS;
+      }
+    }
+    if (unknown) {
+      value.set_null();
+    } else {
+      value.set_boolean(comp_ == NOT_IN_OP);
+    }
+    return RC::SUCCESS;
+  }
+
   rc = right_->get_value(tuple, right_value);
   if (rc != RC::SUCCESS) {
     LOG_WARN("failed to get value of right expression. rc=%s", strrc(rc));
@@ -678,4 +729,55 @@ RC AggregateExpr::type_from_string(const char *type_str, AggregateExpr::Type &ty
     rc = RC::INVALID_ARGUMENT;
   }
   return rc;
+}
+
+void SubqueryExpr::bind(shared_ptr<SelectStmt> stmt, shared_ptr<OuterRow> row)
+{
+  stmt_ = std::move(stmt);
+  row_ = std::move(row);
+  sql_node_.reset();
+}
+
+unique_ptr<Expression> SubqueryExpr::copy() const
+{
+  auto copy = make_unique<SubqueryExpr>(nullptr);
+  copy->bind(stmt_, row_);
+  return copy;
+}
+
+AttrType SubqueryExpr::value_type() const
+{
+  return stmt_ ? stmt_->query_expressions().front()->value_type() : AttrType::UNDEFINED;
+}
+
+// 仅在子查询运行期间暴露外层当前行，跨层字段引用各自绑定的行。
+RC SubqueryExpr::evaluate(const Tuple &tuple, vector<Value> &values) const
+{
+  if (!stmt_ || !trx_) {
+    return RC::INTERNAL;
+  }
+  auto stmt = stmt_->clone();
+  row_->tuple = &tuple;
+  RC rc = execute_subquery(*stmt, trx_, values);
+  row_->tuple = nullptr;
+  return rc;
+}
+
+// 标量子查询空集返回 NULL，多行则报错。
+RC SubqueryExpr::get_value(const Tuple &tuple, Value &value) const
+{
+  vector<Value> values;
+  RC rc = evaluate(tuple, values);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+  if (values.size() > 1) {
+    return RC::INVALID_ARGUMENT;
+  }
+  if (values.empty()) {
+    value.set_null();
+  } else {
+    value = std::move(values.front());
+  }
+  return RC::SUCCESS;
 }

@@ -19,114 +19,45 @@ See the Mulan PSL v2 for more details. */
 #include "storage/table/table.h"
 #include "sql/parser/expression_binder.h"
 #include "sql/stmt/stmt.h"
-#include "sql/optimizer/logical_plan_generator.h"
-#include "sql/optimizer/physical_plan_generator.h"
-#include "sql/optimizer/rewriter.h"
+#include "sql/expr/subquery_executor.h"
 #include "session/session.h"
 #include "storage/trx/trx.h"
 
 using namespace std;
 using namespace common;
 
-namespace {
-
-/**
- * @brief 执行子查询并收集其单列结果
- * @details 简单子查询不与主查询关联，可以在resolver阶段直接执行。
- * 子查询中可以再嵌套子查询，通过SelectStmt::create递归处理。
- */
-RC execute_subquery(Db *db, ParsedSqlNode *sql_node, vector<Value> &values)
+// 计划生成会移动表达式，关联查询每次执行前复制已绑定的语句。
+unique_ptr<SelectStmt> SelectStmt::clone() const
 {
-  if (sql_node->flag != SCF_SELECT) {
-    LOG_WARN("subquery is not a select statement");
-    return RC::INVALID_ARGUMENT;
-  }
-
-  Stmt *stmt = nullptr;
-  RC     rc = Stmt::create_stmt(db, *sql_node, stmt);
-  if (OB_FAIL(rc)) {
-    LOG_WARN("failed to create subquery stmt. rc=%s", strrc(rc));
-    return rc;
-  }
-  unique_ptr<Stmt> stmt_guard(stmt);
-
-  SelectStmt *select_stmt = static_cast<SelectStmt *>(stmt);
-  if (select_stmt->query_expressions().size() != 1) {
-    LOG_WARN("subquery should return only one column");
-    return RC::INVALID_ARGUMENT;
-  }
-
-  LogicalPlanGenerator        logical_plan_generator;
-  unique_ptr<LogicalOperator> logical_operator;
-  rc = logical_plan_generator.create(stmt, logical_operator);
-  if (OB_FAIL(rc)) {
-    LOG_WARN("failed to create subquery logical plan. rc=%s", strrc(rc));
-    return rc;
-  }
-
-  Rewriter rewriter;
-  bool     change_made = false;
-  do {
-    change_made = false;
-    rc          = rewriter.rewrite(logical_operator, change_made);
-    if (OB_FAIL(rc)) {
-      LOG_WARN("failed to rewrite subquery logical plan. rc=%s", strrc(rc));
-      return rc;
+  auto stmt = make_unique<SelectStmt>();
+  stmt->tables_ = tables_;
+  stmt->correlated_ = correlated_;
+  auto copy_list = [](const auto &source, auto &target) {
+    for (const auto &expr : source) {
+      auto copy = expr->copy();
+      copy->set_name(expr->name());
+      target.emplace_back(std::move(copy));
     }
-  } while (change_made);
-
-  PhysicalPlanGenerator        physical_plan_generator;
-  unique_ptr<PhysicalOperator> physical_operator;
-  Session                      session;
-  rc = physical_plan_generator.create(*logical_operator, physical_operator, &session);
-  if (OB_FAIL(rc)) {
-    LOG_WARN("failed to create subquery physical plan. rc=%s", strrc(rc));
-    return rc;
+  };
+  copy_list(query_expressions_, stmt->query_expressions_);
+  copy_list(filter_expressions_, stmt->filter_expressions_);
+  copy_list(group_by_, stmt->group_by_);
+  for (const OrderBySqlNode &order_item : order_by_) {
+    auto expression = order_item.expression->copy();
+    expression->set_name(order_item.expression->name());
+    stmt->order_by_.push_back({std::move(expression), order_item.asc});
   }
-
-  Trx *trx = db->trx_kit().create_trx(db->log_handler());
-  trx->start_if_need();
-
-  rc = physical_operator->open(trx);
-  while (OB_SUCC(rc)) {
-    rc = physical_operator->next();
-    if (OB_FAIL(rc)) {
-      break;
-    }
-
-    Value value;
-    rc = physical_operator->current_tuple()->cell_at(0, value);
-    if (OB_FAIL(rc)) {
-      LOG_WARN("failed to get subquery result value. rc=%s", strrc(rc));
-      break;
-    }
-    values.emplace_back(value);
-  }
-  if (rc == RC::RECORD_EOF) {
-    rc = RC::SUCCESS;
-  }
-
-  RC close_rc = physical_operator->close();
-  db->trx_kit().destroy_trx(trx);
-  if (OB_SUCC(rc)) {
-    rc = close_rc;
-  }
-  return rc;
+  return stmt;
 }
 
+namespace {
 /**
  * @brief 把 IN/NOT IN 子查询改写为等值/不等值比较的OR/AND组合
  * @details 集合中值为NULL时，对应的比较结果为NULL(NOT IN时所有比较都不成立)，
  * 由ConjunctionExpr的三值逻辑自然得到IN/NOT IN对NULL的语义。
  */
-RC rewrite_in_subquery(Db *db, ComparisonExpr *cmp_expr, unique_ptr<Expression> &expr)
+RC rewrite_in_subquery(ComparisonExpr *cmp_expr, unique_ptr<Expression> &expr, const vector<Value> &values)
 {
-  vector<Value> values;
-  RC rc = execute_subquery(db, static_cast<SubqueryExpr *>(cmp_expr->right().get())->sql_node(), values);
-  if (OB_FAIL(rc)) {
-    return rc;
-  }
-
   const bool is_in = cmp_expr->comp() == CompOp::IN_OP;
   if (values.empty()) {
     // IN空集合结果为false，NOT IN空集合结果为true
@@ -135,7 +66,7 @@ RC rewrite_in_subquery(Db *db, ComparisonExpr *cmp_expr, unique_ptr<Expression> 
   }
 
   vector<unique_ptr<Expression>> children;
-  for (Value &value : values) {
+  for (const Value &value : values) {
     children.emplace_back(new ComparisonExpr(
         is_in ? CompOp::EQUAL_TO : CompOp::NOT_EQUAL, cmp_expr->left()->copy(), make_unique<ValueExpr>(value)));
   }
@@ -143,37 +74,45 @@ RC rewrite_in_subquery(Db *db, ComparisonExpr *cmp_expr, unique_ptr<Expression> 
   return RC::SUCCESS;
 }
 
-/// 解析条件表达式中的子查询：执行子查询并把表达式改写为常量相关的表达式
-RC resolve_subquery_expression(Db *db, unique_ptr<Expression> &expr)
+// 递归绑定两侧子查询，仅将不依赖外层行的结果提前改写为常量。
+RC resolve_subquery_expression(Db *db, BinderContext &context, unique_ptr<Expression> &expr)
 {
   if (expr->type() != ExprType::COMPARISON) {
     return RC::SUCCESS;
   }
-
-  ComparisonExpr *cmp_expr         = static_cast<ComparisonExpr *>(expr.get());
-  bool            left_is_subquery = cmp_expr->left()->type() == ExprType::SUBQUERY;
-  if (cmp_expr->comp() == CompOp::IN_OP || cmp_expr->comp() == CompOp::NOT_IN_OP) {
-    // IN/NOT IN 右侧一定是子查询
-    return rewrite_in_subquery(db, cmp_expr, expr);
-  }
-
-  bool right_is_subquery = cmp_expr->right()->type() == ExprType::SUBQUERY;
-  if (!left_is_subquery && !right_is_subquery) {
-    return RC::SUCCESS;
-  }
-
-  // 与子查询结果做比较运算，左右两侧都可能出现子查询
-  for (unique_ptr<Expression> *side : {&cmp_expr->left(), &cmp_expr->right()}) {
+  auto *cmp_expr = static_cast<ComparisonExpr *>(expr.get());
+  for (auto *side : {&cmp_expr->left(), &cmp_expr->right()}) {
     if ((*side)->type() != ExprType::SUBQUERY) {
+      continue;
+    }
+    auto *subquery = static_cast<SubqueryExpr *>(side->get());
+    Stmt *raw = nullptr;
+    RC rc = SelectStmt::create(db, subquery->sql_node()->selection, raw, &context);
+    if (rc != RC::SUCCESS) {
+      return rc;
+    }
+    shared_ptr<SelectStmt> stmt(static_cast<SelectStmt *>(raw));
+    if (stmt->query_expressions().size() != 1) {
+      return RC::INVALID_ARGUMENT;
+    }
+    if (stmt->correlated()) {
+      subquery->bind(std::move(stmt), context.row());
       continue;
     }
 
     vector<Value> values;
-    RC rc = execute_subquery(db, static_cast<SubqueryExpr *>(side->get())->sql_node(), values);
-    if (OB_FAIL(rc)) {
+    Trx *trx = db->trx_kit().create_trx(db->log_handler());
+    rc = trx->start_if_need();
+    if (rc == RC::SUCCESS) {
+      rc = execute_subquery(*stmt, trx, values);
+    }
+    db->trx_kit().destroy_trx(trx);
+    if (rc != RC::SUCCESS) {
       return rc;
     }
-
+    if (cmp_expr->comp() == IN_OP || cmp_expr->comp() == NOT_IN_OP) {
+      return rewrite_in_subquery(cmp_expr, expr, values);
+    }
     if (values.size() > 1) {
       LOG_WARN("subquery returns more than 1 row");
       return RC::INVALID_ARGUMENT;
@@ -192,14 +131,14 @@ RC resolve_subquery_expression(Db *db, unique_ptr<Expression> &expr)
 
 }  // namespace
 
-RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
+RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt, BinderContext *parent)
 {
   if (nullptr == db) {
     LOG_WARN("invalid argument. db is null");
     return RC::INVALID_ARGUMENT;
   }
 
-  BinderContext binder_context;
+  BinderContext binder_context(parent);
 
   // collect tables in `from` statement
   vector<Table *> tables;
@@ -268,7 +207,7 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
   // 先解析子查询：执行子查询并把IN/比较运算改写为常量相关的表达式
   vector<unique_ptr<Expression>> filter_expressions;
   for (unique_ptr<Expression> &expression : select_sql.conditions) {
-    RC rc = resolve_subquery_expression(db, expression);
+    RC rc = resolve_subquery_expression(db, binder_context, expression);
     if (OB_FAIL(rc)) {
       LOG_WARN("failed to resolve subquery expression. rc=%s", strrc(rc));
       return rc;
@@ -286,6 +225,7 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
   // everything alright
   SelectStmt *select_stmt = new SelectStmt();
 
+  select_stmt->correlated_ = binder_context.correlated();
   select_stmt->tables_.swap(tables);
   select_stmt->query_expressions_.swap(bound_expressions);
   select_stmt->filter_expressions_.swap(filter_expressions);

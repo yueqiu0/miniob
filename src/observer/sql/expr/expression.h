@@ -24,6 +24,14 @@ See the Mulan PSL v2 for more details. */
 
 class Tuple;
 class ParsedSqlNode;
+class SelectStmt;
+class Trx;
+
+// 每层查询共享一个行引用，生命周期仅覆盖子查询求值。
+struct OuterRow
+{
+  const Tuple *tuple = nullptr;
+};
 
 /**
  * @defgroup Expression
@@ -48,7 +56,8 @@ enum class ExprType
   CONJUNCTION,  ///< 多个表达式使用同一种关系(AND或OR)来联结
   ARITHMETIC,   ///< 算术运算
   AGGREGATION,  ///< 聚合运算
-  SUBQUERY,     ///< 子查询。在resolver阶段执行并改写为常量表达式
+  SUBQUERY,     ///< 子查询
+  OUTER_FIELD,  ///< 外层查询字段
 };
 
 /**
@@ -223,6 +232,22 @@ private:
   Field field_;
 };
 
+class OuterFieldExpr : public FieldExpr
+{
+public:
+  OuterFieldExpr(const Field &field, shared_ptr<OuterRow> row) : FieldExpr(field), row_(std::move(row)) {}
+
+  ExprType type() const override { return ExprType::OUTER_FIELD; }
+  unique_ptr<Expression> copy() const override { return make_unique<OuterFieldExpr>(field(), row_); }
+  RC get_value(const Tuple &, Value &value) const override
+  {
+    return row_->tuple ? FieldExpr::get_value(*row_->tuple, value) : RC::INTERNAL;
+  }
+
+private:
+  shared_ptr<OuterRow> row_;
+};
+
 /**
  * @brief 常量值表达式
  * @ingroup Expression
@@ -258,30 +283,30 @@ private:
   Value value_;
 };
 
-/**
- * @brief 子查询表达式
- * @ingroup Expression
- * @details 仅用于语法解析后暂存子查询的语法树，在resolver阶段(SelectStmt::create)执行子查询，
- * 并改写为常量表达式或比较表达式的组合，不会在执行阶段求值。
- */
+// 解析时持有语法树，关联查询绑定后复用语句模板。
 class SubqueryExpr : public Expression
 {
 public:
   explicit SubqueryExpr(unique_ptr<ParsedSqlNode> sql_node) : sql_node_(std::move(sql_node)) {}
   virtual ~SubqueryExpr();
 
-  unique_ptr<Expression> copy() const override { return nullptr; }  // 不会被copy
-
+  unique_ptr<Expression> copy() const override;
   ExprType type() const override { return ExprType::SUBQUERY; }
-  AttrType value_type() const override { return AttrType::UNDEFINED; }
-
-  RC get_value(const Tuple &tuple, Value &value) const override { return RC::INTERNAL; }
+  AttrType value_type() const override;
+  RC get_value(const Tuple &tuple, Value &value) const override;
+  RC evaluate(const Tuple &tuple, vector<Value> &values) const;
 
   ParsedSqlNode *sql_node() const { return sql_node_.get(); }
+  void bind(shared_ptr<SelectStmt> stmt, shared_ptr<OuterRow> row);
+  void set_trx(Trx *trx) { trx_ = trx; }
 
 private:
   unique_ptr<ParsedSqlNode> sql_node_;
+  shared_ptr<SelectStmt>    stmt_;
+  shared_ptr<OuterRow>      row_;
+  Trx                      *trx_ = nullptr;
 };
+
 class CastExpr : public Expression
 {
 public:
@@ -507,7 +532,12 @@ public:
 
   bool equal(const Expression &other) const override;
 
-  unique_ptr<Expression> copy() const override { return make_unique<AggregateExpr>(aggregate_type_, child_->copy()); }
+  unique_ptr<Expression> copy() const override
+  {
+    auto expression = make_unique<AggregateExpr>(aggregate_type_, child_->copy());
+    expression->set_name(name());
+    return expression;
+  }
 
   ExprType type() const override { return ExprType::AGGREGATION; }
 

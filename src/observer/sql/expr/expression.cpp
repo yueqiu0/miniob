@@ -57,7 +57,14 @@ bool ValueExpr::equal(const Expression &other) const
     return false;
   }
   const auto &other_value_expr = static_cast<const ValueExpr &>(other);
-  return value_.compare(other_value_expr.get_value()) == 0;
+  const Value &other_value = other_value_expr.get_value();
+  if (value_.attr_type() != other_value.attr_type()) {
+    return false;
+  }
+  if (value_.is_null()) {
+    return true;
+  }
+  return value_.compare(other_value) == 0;
 }
 
 SubqueryExpr::~SubqueryExpr() = default;

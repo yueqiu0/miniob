@@ -139,7 +139,11 @@ public:
         return rc;
       }
 
-      result = this_value.compare(other_value);
+      if (this_value.is_null() || other_value.is_null()) {
+        result = static_cast<int>(other_value.is_null()) - static_cast<int>(this_value.is_null());
+      } else {
+        result = this_value.compare(other_value);
+      }
       if (0 != result) {
         return rc;
       }

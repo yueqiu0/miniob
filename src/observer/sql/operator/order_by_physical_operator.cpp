@@ -57,6 +57,18 @@ RC OrderByPhysicalOperator::open(Trx *trx)
     return RC::INTERNAL;
   }
 
+  for (const OrderBySqlNode &order_item : order_by_) {
+    if (order_item.expression == nullptr) {
+      LOG_WARN("invalid order by key expression");
+      return RC::INVALID_ARGUMENT;
+    }
+    const AttrType type = order_item.expression->value_type();
+    if (type == AttrType::VECTORS || type == AttrType::UNDEFINED) {
+      LOG_WARN("unsupported order by key type: %d", static_cast<int>(type));
+      return RC::UNSUPPORTED;
+    }
+  }
+
   PhysicalOperator &child = *children_[0];
   RC rc = child.open(trx);
   if (OB_FAIL(rc)) {

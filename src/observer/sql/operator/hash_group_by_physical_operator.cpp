@@ -30,12 +30,17 @@ RC HashGroupByPhysicalOperator::open(Trx *trx)
 {
   ASSERT(children_.size() == 1, "group by operator only support one child, but got %d", children_.size());
 
+  groups_.clear();
+  current_group_ = groups_.end();
+  first_emited_ = false;
+
   PhysicalOperator &child = *children_[0];
   RC                rc    = child.open(trx);
   if (OB_FAIL(rc)) {
     LOG_INFO("failed to open child operator. rc=%s", strrc(rc));
     return rc;
   }
+  child_open_ = true;
 
   ExpressionTuple<Expression *> group_value_expression_tuple(value_expressions_);
 
@@ -45,6 +50,7 @@ RC HashGroupByPhysicalOperator::open(Trx *trx)
     Tuple *child_tuple = child.current_tuple();
     if (nullptr == child_tuple) {
       LOG_WARN("failed to get tuple from child operator. rc=%s", strrc(rc));
+      close();
       return RC::INTERNAL;
     }
 
@@ -53,6 +59,7 @@ RC HashGroupByPhysicalOperator::open(Trx *trx)
     rc                     = find_group(*child_tuple, found_group);
     if (OB_FAIL(rc)) {
       LOG_WARN("failed to find group. rc=%s", strrc(rc));
+      close();
       return rc;
     }
 
@@ -64,6 +71,7 @@ RC HashGroupByPhysicalOperator::open(Trx *trx)
     rc = aggregate(get<0>(group_value), group_value_expression_tuple);
     if (OB_FAIL(rc)) {
       LOG_WARN("failed to aggregate values. rc=%s", strrc(rc));
+      close();
       return rc;
     }
   }
@@ -74,6 +82,7 @@ RC HashGroupByPhysicalOperator::open(Trx *trx)
 
   if (OB_FAIL(rc)) {
     LOG_WARN("failed to get next tuple. rc=%s", strrc(rc));
+    close();
     return rc;
   }
 
@@ -83,6 +92,7 @@ RC HashGroupByPhysicalOperator::open(Trx *trx)
     rc = evaluate(group_value);
     if (OB_FAIL(rc)) {
       LOG_WARN("failed to evaluate group value. rc=%s", strrc(rc));
+      close();
       return rc;
     }
   }
@@ -112,9 +122,17 @@ RC HashGroupByPhysicalOperator::next()
 
 RC HashGroupByPhysicalOperator::close()
 {
-  children_[0]->close();
+  groups_.clear();
+  current_group_ = groups_.end();
+  first_emited_ = false;
+
+  RC rc = RC::SUCCESS;
+  if (child_open_) {
+    child_open_ = false;
+    rc = children_[0]->close();
+  }
   LOG_INFO("close group by operator");
-  return RC::SUCCESS;
+  return rc;
 }
 
 Tuple *HashGroupByPhysicalOperator::current_tuple()

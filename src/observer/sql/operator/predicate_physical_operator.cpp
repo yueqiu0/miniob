@@ -26,14 +26,15 @@ PredicatePhysicalOperator::PredicatePhysicalOperator(std::unique_ptr<Expression>
 }
 
 // 将当前事务传给谓词中所有子查询，包括类型转换下的子查询。
-static RC bind_subquery_trx(Expression &expr, Trx *trx)
+static RC bind_subquery_trx(Expression &expr, Trx *trx, bool &has_subquery)
 {
   if (expr.type() == ExprType::SUBQUERY) {
+    has_subquery = true;
     static_cast<SubqueryExpr &>(expr).set_trx(trx);
     return RC::SUCCESS;
   }
-  return ExpressionIterator::iterate_child_expr(expr, [trx](unique_ptr<Expression> &child) {
-    return bind_subquery_trx(*child, trx);
+  return ExpressionIterator::iterate_child_expr(expr, [trx, &has_subquery](unique_ptr<Expression> &child) {
+    return bind_subquery_trx(*child, trx, has_subquery);
   });
 }
 
@@ -44,11 +45,42 @@ RC PredicatePhysicalOperator::open(Trx *trx)
     return RC::INTERNAL;
   }
 
-  RC rc = bind_subquery_trx(*expression_, trx);
-  return rc == RC::SUCCESS ? children_[0]->open(trx) : rc;
+  RC rc = bind_subquery_trx(*expression_, trx, materialize_);
+  if (rc != RC::SUCCESS) {
+    return rc;
+  }
+  rc = children_[0]->open(trx);
+  if (rc != RC::SUCCESS || !materialize_) {
+    return rc;
+  }
+
+  // 发送表头前检查所有关联结果，避免标量子查询返回多行时中断连接。
+  cursor_ = 0;
+  matches_.clear();
+  while ((rc = next_match()) == RC::SUCCESS) {
+    auto row = make_unique<ValueListTuple>();
+    rc = ValueListTuple::make(*children_[0]->current_tuple(), *row);
+    if (rc != RC::SUCCESS) {
+      return rc;
+    }
+    matches_.push_back(std::move(row));
+  }
+  return rc == RC::RECORD_EOF ? RC::SUCCESS : rc;
 }
 
 RC PredicatePhysicalOperator::next()
+{
+  if (!materialize_) {
+    return next_match();
+  }
+  if (cursor_ >= matches_.size()) {
+    return RC::RECORD_EOF;
+  }
+  ++cursor_;
+  return RC::SUCCESS;
+}
+
+RC PredicatePhysicalOperator::next_match()
 {
   RC                rc   = RC::SUCCESS;
   PhysicalOperator *oper = children_.front().get();
@@ -76,11 +108,18 @@ RC PredicatePhysicalOperator::next()
 
 RC PredicatePhysicalOperator::close()
 {
-  children_[0]->close();
-  return RC::SUCCESS;
+  matches_.clear();
+  cursor_ = 0;
+  return children_[0]->close();
 }
 
-Tuple *PredicatePhysicalOperator::current_tuple() { return children_[0]->current_tuple(); }
+Tuple *PredicatePhysicalOperator::current_tuple()
+{
+  if (!materialize_) {
+    return children_[0]->current_tuple();
+  }
+  return cursor_ == 0 ? nullptr : matches_[cursor_ - 1].get();
+}
 
 RC PredicatePhysicalOperator::tuple_schema(TupleSchema &schema) const
 {

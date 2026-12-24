@@ -44,10 +44,12 @@ public:
   vector<unique_ptr<Expression>> &query_expressions() { return query_expressions_; }
   vector<unique_ptr<Expression>> &filter_expressions() { return filter_expressions_; }
   vector<unique_ptr<Expression>> &group_by() { return group_by_; }
+  vector<OrderBySqlNode> &order_by() { return order_by_; }
 
 private:
   vector<unique_ptr<Expression>> query_expressions_;
   vector<Table *>                tables_;
   vector<unique_ptr<Expression>> filter_expressions_;
   vector<unique_ptr<Expression>> group_by_;
+  vector<OrderBySqlNode>          order_by_;
 };

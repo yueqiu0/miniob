@@ -241,6 +241,29 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
     }
   }
 
+  // bind expressions in `order by` statement
+  vector<OrderBySqlNode> order_by_expressions;
+  for (OrderBySqlNode &order_item : select_sql.order_by) {
+    if (order_item.expression == nullptr || order_item.expression->type() == ExprType::STAR) {
+      LOG_WARN("invalid order by expression");
+      return RC::INVALID_ARGUMENT;
+    }
+
+    vector<unique_ptr<Expression>> bound_order_expressions;
+    RC rc = expression_binder.bind_expression(order_item.expression, bound_order_expressions);
+    if (OB_FAIL(rc)) {
+      LOG_INFO("bind order by expression failed. rc=%s", strrc(rc));
+      return rc;
+    }
+
+    if (bound_order_expressions.size() != 1) {
+      LOG_WARN("order by item must bind to exactly one expression");
+      return RC::INVALID_ARGUMENT;
+    }
+
+    order_by_expressions.push_back({std::move(bound_order_expressions.front()), order_item.asc});
+  }
+
   // bind expressions in `where` statement
   // 先解析子查询：执行子查询并把IN/比较运算改写为常量相关的表达式
   vector<unique_ptr<Expression>> filter_expressions;
@@ -267,6 +290,7 @@ RC SelectStmt::create(Db *db, SelectSqlNode &select_sql, Stmt *&stmt)
   select_stmt->query_expressions_.swap(bound_expressions);
   select_stmt->filter_expressions_.swap(filter_expressions);
   select_stmt->group_by_.swap(group_by_expressions);
+  select_stmt->order_by_.swap(order_by_expressions);
   stmt                      = select_stmt;
   return RC::SUCCESS;
 }

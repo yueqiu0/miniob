@@ -12,6 +12,8 @@ See the Mulan PSL v2 for more details. */
 // Created by Wangyunlai on 2022/12/14.
 //
 
+#include <unordered_set>
+
 #include "common/log/log.h"
 #include "sql/expr/expression.h"
 #include "session/session.h"
@@ -46,6 +48,7 @@ See the Mulan PSL v2 for more details. */
 #include "sql/operator/table_scan_vec_physical_operator.h"
 #include "sql/optimizer/physical_plan_generator.h"
 #include "storage/index/index.h"
+#include "storage/table/table.h"
 
 using namespace std;
 
@@ -317,7 +320,25 @@ RC PhysicalPlanGenerator::create_plan(JoinLogicalOperator &join_oper, unique_ptr
     return RC::INTERNAL;
   }
   if (session->hash_join_on() && can_use_hash_join(join_oper)) {
-    // your code here
+    // 等值连接条件可以用hash join处理，数据量较大时比NestedLoopJoin高效
+    vector<unique_ptr<Expression>> left_exprs;
+    vector<unique_ptr<Expression>> right_exprs;
+    extract_hash_join_keys(join_oper, left_exprs, right_exprs);
+
+    unique_ptr<PhysicalOperator> join_physical_oper(
+        new HashJoinPhysicalOperator(std::move(left_exprs), std::move(right_exprs)));
+    for (auto &child_oper : child_opers) {
+      unique_ptr<PhysicalOperator> child_physical_oper;
+      rc = create(*child_oper, child_physical_oper, session);
+      if (rc != RC::SUCCESS) {
+        LOG_WARN("failed to create physical child oper. rc=%s", strrc(rc));
+        return rc;
+      }
+
+      join_physical_oper->add_child(std::move(child_physical_oper));
+    }
+
+    oper = std::move(join_physical_oper);
   } else {
     unique_ptr<PhysicalOperator> join_physical_oper(new NestedLoopJoinPhysicalOperator());
     for (auto &child_oper : child_opers) {
@@ -338,8 +359,82 @@ RC PhysicalPlanGenerator::create_plan(JoinLogicalOperator &join_oper, unique_ptr
 
 bool PhysicalPlanGenerator::can_use_hash_join(JoinLogicalOperator &join_oper)
 {
-  // your code here
+  vector<unique_ptr<Expression>> left_exprs;
+  vector<unique_ptr<Expression>> right_exprs;
+  return extract_hash_join_keys(join_oper, left_exprs, right_exprs);
+}
+
+namespace {
+
+/// 收集逻辑算子子树中涉及的表名
+void collect_join_child_tables(LogicalOperator *oper, unordered_set<string> &tables)
+{
+  if (oper->type() == LogicalOperatorType::TABLE_GET) {
+    tables.insert(static_cast<TableGetLogicalOperator *>(oper)->table()->name());
+    return;
+  }
+
+  for (unique_ptr<LogicalOperator> &child_oper : oper->children()) {
+    collect_join_child_tables(child_oper.get(), tables);
+  }
+}
+
+/// 获取表达式引用的字段所在的表。仅支持字段表达式(含CAST包裹的字段)
+bool get_join_key_table(Expression *expr, string &table_name)
+{
+  if (expr->type() == ExprType::FIELD) {
+    table_name = static_cast<FieldExpr *>(expr)->table_name();
+    return true;
+  }
+
+  if (expr->type() == ExprType::CAST) {
+    return get_join_key_table(static_cast<CastExpr *>(expr)->child().get(), table_name);
+  }
+
   return false;
+}
+
+}  // namespace
+
+bool PhysicalPlanGenerator::extract_hash_join_keys(JoinLogicalOperator &join_oper,
+    vector<unique_ptr<Expression>> &left_exprs, vector<unique_ptr<Expression>> &right_exprs)
+{
+  if (join_oper.children().size() != 2) {
+    return false;
+  }
+
+  unordered_set<string> left_tables;
+  unordered_set<string> right_tables;
+  collect_join_child_tables(join_oper.children()[0].get(), left_tables);
+  collect_join_child_tables(join_oper.children()[1].get(), right_tables);
+
+  for (unique_ptr<Expression> &predicate : join_oper.get_join_predicates()) {
+    if (predicate->type() != ExprType::COMPARISON) {
+      continue;
+    }
+
+    ComparisonExpr *cmp_expr = static_cast<ComparisonExpr *>(predicate.get());
+    if (cmp_expr->comp() != CompOp::EQUAL_TO) {
+      continue;
+    }
+
+    string left_table;
+    string right_table;
+    if (!get_join_key_table(cmp_expr->left().get(), left_table) ||
+        !get_join_key_table(cmp_expr->right().get(), right_table)) {
+      continue;
+    }
+
+    if (left_tables.count(left_table) > 0 && right_tables.count(right_table) > 0) {
+      left_exprs.emplace_back(cmp_expr->left()->copy());
+      right_exprs.emplace_back(cmp_expr->right()->copy());
+    } else if (left_tables.count(right_table) > 0 && right_tables.count(left_table) > 0) {
+      left_exprs.emplace_back(cmp_expr->right()->copy());
+      right_exprs.emplace_back(cmp_expr->left()->copy());
+    }
+  }
+
+  return !left_exprs.empty();
 }
 
 RC PhysicalPlanGenerator::create_plan(CalcLogicalOperator &logical_oper, unique_ptr<PhysicalOperator> &oper, Session* session)

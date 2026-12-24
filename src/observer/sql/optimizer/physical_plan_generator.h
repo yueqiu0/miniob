@@ -63,4 +63,7 @@ private:
 
   // TODO: remove this and add CBO rules
   bool can_use_hash_join(JoinLogicalOperator &logical_oper);
+  /// 从join算子的连接谓词中提取hash join的左右key表达式。存在可用的等值连接条件时返回true
+  bool extract_hash_join_keys(JoinLogicalOperator &logical_oper, std::vector<unique_ptr<Expression>> &left_exprs,
+      std::vector<unique_ptr<Expression>> &right_exprs);
 };

@@ -88,6 +88,18 @@ struct ConditionSqlNode
  * 甚至可以包含复杂的表达式。
  */
 
+/**
+ * @brief 描述一个join的表及其连接条件
+ * @ingroup SQLParser
+ * @details INNER JOIN 语义上等价于笛卡尔积加上连接条件的过滤，
+ * 解析时会把 join 的表并入 relations，把 on 条件并入 conditions。
+ */
+struct JoinSqlNode
+{
+  string                         relation_name;  ///< join的表名
+  vector<unique_ptr<Expression>> conditions;     ///< join的on条件，使用AND串联起来多个条件
+};
+
 struct SelectSqlNode
 {
   vector<unique_ptr<Expression>> expressions;  ///< 查询的表达式

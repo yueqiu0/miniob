@@ -105,6 +105,8 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
         AND
         SET
         ON
+        INNER
+        JOIN
         LOAD
         DATA
         INFILE
@@ -138,7 +140,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
   vector<Value> *                            value_list;
   vector<ConditionSqlNode> *                 condition_list;
   vector<RelAttrSqlNode> *                   rel_attr_list;
-  vector<string> *                           relation_list;
+  vector<JoinSqlNode> *                      join_list;
   vector<string> *                           key_list;
   char *                                     cstring;
   int                                        number;
@@ -154,7 +156,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %destructor { delete $$; } <value_list>
 %destructor { delete $$; } <condition_list>
 // %destructor { delete $$; } <rel_attr_list>
-%destructor { delete $$; } <relation_list>
+%destructor { delete $$; } <join_list>
 %destructor { delete $$; } <key_list>
 
 %token <number> NUMBER
@@ -186,7 +188,7 @@ UnboundAggregateExpr *create_aggregate_expression(const char *aggregate_name,
 %type <cstring>             storage_format
 %type <key_list>            primary_key
 %type <key_list>            attr_list
-%type <relation_list>       rel_list
+%type <join_list>           from_clause
 %type <expression>          expression
 %type <expression>          aggregate_expression
 %type <expression_list>     expression_list
@@ -562,7 +564,7 @@ update_stmt:      /*  update 语句的语法解析树*/
     }
     ;
 select_stmt:        /*  select 语句的语法解析树*/
-    SELECT expression_list FROM rel_list expression_where group_by
+    SELECT expression_list FROM from_clause expression_where group_by
     {
       $$ = new ParsedSqlNode(SCF_SELECT);
       if ($2 != nullptr) {
@@ -571,12 +573,21 @@ select_stmt:        /*  select 语句的语法解析树*/
       }
 
       if ($4 != nullptr) {
-        $$->selection.relations.swap(*$4);
+        // INNER JOIN 的表并入 relations，ON 条件并入 conditions，
+        // 与隐式内连接(逗号分隔)的语义一致。
+        for (auto &join_node : *$4) {
+          $$->selection.relations.emplace_back(std::move(join_node.relation_name));
+          for (auto &condition : join_node.conditions) {
+            $$->selection.conditions.emplace_back(std::move(condition));
+          }
+        }
         delete $4;
       }
 
       if ($5 != nullptr) {
-        $$->selection.conditions.swap(*$5);
+        for (auto &condition : *$5) {
+          $$->selection.conditions.emplace_back(std::move(condition));
+        }
         delete $5;
       }
 
@@ -735,19 +746,26 @@ relation:
       $$ = $1;
     }
     ;
-rel_list:
+from_clause:
     relation {
-      $$ = new vector<string>();
-      $$->push_back($1);
+      $$ = new vector<JoinSqlNode>();
+      JoinSqlNode join_node;
+      join_node.relation_name = $1;
+      $$->emplace_back(std::move(join_node));
     }
-    | relation COMMA rel_list {
-      if ($3 != nullptr) {
-        $$ = $3;
-      } else {
-        $$ = new vector<string>;
-      }
-
-      $$->insert($$->begin(), $1);
+    | from_clause COMMA relation {
+      $$ = $1;
+      JoinSqlNode join_node;
+      join_node.relation_name = $3;
+      $$->emplace_back(std::move(join_node));
+    }
+    | from_clause INNER JOIN relation ON expression_condition_list {
+      $$ = $1;
+      JoinSqlNode join_node;
+      join_node.relation_name = $4;
+      join_node.conditions.swap(*$6);
+      delete $6;
+      $$->emplace_back(std::move(join_node));
     }
     ;
 

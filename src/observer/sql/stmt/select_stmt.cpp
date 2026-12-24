@@ -162,26 +162,31 @@ RC resolve_subquery_expression(Db *db, unique_ptr<Expression> &expr)
     return RC::SUCCESS;
   }
 
-  // 与子查询结果做比较运算
-  unique_ptr<Expression> &subquery_side = left_is_subquery ? cmp_expr->left() : cmp_expr->right();
-  vector<Value>           values;
-  RC rc = execute_subquery(db, static_cast<SubqueryExpr *>(subquery_side.get())->sql_node(), values);
-  if (OB_FAIL(rc)) {
-    return rc;
-  }
+  // 与子查询结果做比较运算，左右两侧都可能出现子查询
+  for (unique_ptr<Expression> *side : {&cmp_expr->left(), &cmp_expr->right()}) {
+    if ((*side)->type() != ExprType::SUBQUERY) {
+      continue;
+    }
 
-  if (values.size() > 1) {
-    LOG_WARN("subquery returns more than 1 row");
-    return RC::INVALID_ARGUMENT;
-  }
+    vector<Value> values;
+    RC rc = execute_subquery(db, static_cast<SubqueryExpr *>(side->get())->sql_node(), values);
+    if (OB_FAIL(rc)) {
+      return rc;
+    }
 
-  // 子查询没有结果时与NULL比较
-  Value value;
-  value.set_null();
-  if (!values.empty()) {
-    value = values[0];
+    if (values.size() > 1) {
+      LOG_WARN("subquery returns more than 1 row");
+      return RC::INVALID_ARGUMENT;
+    }
+
+    // 子查询没有结果时与NULL比较
+    Value value;
+    value.set_null();
+    if (!values.empty()) {
+      value = values[0];
+    }
+    *side = make_unique<ValueExpr>(value);
   }
-  subquery_side = make_unique<ValueExpr>(value);
   return RC::SUCCESS;
 }
 

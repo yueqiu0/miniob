@@ -655,6 +655,22 @@ expression_condition:
       $$ = new ComparisonExpr($2, unique_ptr<Expression>($1), unique_ptr<Expression>(subquery_expr));
       $$->set_name(token_name(sql_string, &@$));
     }
+    | subquery comp_op expression
+    {
+      SubqueryExpr *subquery_expr = new SubqueryExpr(unique_ptr<ParsedSqlNode>($1));
+      subquery_expr->set_name(token_name(sql_string, &@1));
+      $$ = new ComparisonExpr($2, unique_ptr<Expression>(subquery_expr), unique_ptr<Expression>($3));
+      $$->set_name(token_name(sql_string, &@$));
+    }
+    | subquery comp_op subquery
+    {
+      SubqueryExpr *left_subquery_expr = new SubqueryExpr(unique_ptr<ParsedSqlNode>($1));
+      left_subquery_expr->set_name(token_name(sql_string, &@1));
+      SubqueryExpr *right_subquery_expr = new SubqueryExpr(unique_ptr<ParsedSqlNode>($3));
+      right_subquery_expr->set_name(token_name(sql_string, &@3));
+      $$ = new ComparisonExpr($2, unique_ptr<Expression>(left_subquery_expr), unique_ptr<Expression>(right_subquery_expr));
+      $$->set_name(token_name(sql_string, &@$));
+    }
     | expression IN subquery
     {
       SubqueryExpr *subquery_expr = new SubqueryExpr(unique_ptr<ParsedSqlNode>($3));
